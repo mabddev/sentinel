@@ -84,8 +84,9 @@ def main(argv: list[str] | None = None) -> int:
         log.exception("Failed to initialize database; continuing without persistent storage")
 
     # 5. Main window + background job manager.
-    window = MainWindow(config)
-    window.job_manager = JobManager(max_concurrent=config.settings.max_concurrent_jobs, parent=window)
+    job_manager = JobManager(max_concurrent=config.settings.max_concurrent_jobs)
+    window = MainWindow(config, job_manager=job_manager)
+    job_manager.setParent(window)
     window.show()
 
     log.info("SENTINEL shell is ready")

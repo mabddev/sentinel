@@ -1,17 +1,20 @@
 """Log Analyzer GUI panel for SENTINEL.
 
-Displays imported events in a virtualized table with search/filter, and lets
-users inspect the original record behind every event.  Built with Qt model/view
-for large-table efficiency (spec section 15 low-resource UI rules).
+Displays imported events in a virtualized table with non-destructive search,
+raw/source-specific record inspection, log file import (via ``LogImporter`` on
+a background thread), and imported evidence provenance records.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -20,13 +23,21 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from sentinel.core.database import get_connection
+from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
+from sentinel.gui.theme import make_mono_font
+from sentinel.gui.widgets import NoticeBanner, PageHeader
+from sentinel.modules.logs.importer import LogImporter
+from sentinel.modules.logs.preset import build_default_registry
 
 log = get_logger(__name__)
 
@@ -83,34 +94,72 @@ class EventTableModel(QAbstractTableModel):
 
 
 class LogViewer(QWidget):
-    """Event search / inspection panel."""
+    """Event import, search, evidence provenance, and record inspection panel."""
 
     status_message = Signal(str)
+    data_changed = Signal()
 
-    def __init__(self, db_path, parent=None):
+    def __init__(self, db_path, job_manager: Optional[JobManager] = None, parent=None):
         super().__init__(parent)
-        self._db_path = db_path
+        self._db_path = Path(db_path)
+        self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
+        self._registry = build_default_registry()
         self._all_rows: list[dict] = []
+        self._import_job_id: Optional[str] = None
+        self._job_manager.job_completed.connect(self._on_job_completed)
+        self._job_manager.job_failed.connect(self._on_job_failed)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
 
-        # --- Toolbar: search + refresh ------------------------------- #
-        toolbar = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search events (IP, username, message, event ID)...")
-        self.search.textChanged.connect(self._on_search_changed)
+        header = PageHeader(
+            "Log Analyzer",
+            "Import Windows & Linux logs read-only with SHA-256 provenance, then search and inspect original records.",
+        )
+        self.parser_combo = QComboBox()
+        self.parser_combo.addItem("Auto-detect parser", "")
+        for p in self._registry.list_parsers():
+            self.parser_combo.addItem(f"Force: {p.name}", p.name)
+        self.parser_combo.setToolTip("Choose a parser manually or auto-detect by file content.")
+
+        self.import_btn = QPushButton("Import log file…")
+        self.import_btn.setObjectName("primaryButton")
+        self.import_btn.clicked.connect(self._import_log_dialog)
+
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.refresh)
+
+        header.add_action(self.parser_combo)
+        header.add_action(self.import_btn)
+        header.add_action(self.refresh_btn)
+        layout.addWidget(header)
+
+        self.banner = NoticeBanner(
+            "Supported formats: JSON/JSONL, CSV, Syslog (RFC 3164/5424), plain text, "
+            "Windows Event XML, and EVTX (when python-evtx is installed).",
+            kind="info",
+        )
+        layout.addWidget(self.banner)
+
+        self.tabs = QTabWidget()
+
+        # --- Events tab ---------------------------------------------- #
+        events_tab = QWidget()
+        events_layout = QVBoxLayout(events_tab)
+        events_layout.setContentsMargins(8, 8, 8, 8)
+        events_layout.setSpacing(8)
+
+        toolbar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter events by IP, username, host, event ID, or message…")
+        self.search.textChanged.connect(self._on_search_changed)
         toolbar.addWidget(QLabel("Filter:"))
         toolbar.addWidget(self.search, stretch=1)
-        toolbar.addWidget(self.refresh_btn)
-        layout.addLayout(toolbar)
+        events_layout.addLayout(toolbar)
 
-        # --- Splitter: table + detail -------------------------------- #
         splitter = QSplitter(Qt.Orientation.Vertical)
 
         self.table = QTableView()
@@ -125,24 +174,97 @@ class LogViewer(QWidget):
 
         self.detail = QTextEdit()
         self.detail.setReadOnly(True)
-        self.detail.setPlaceholderText("Select an event to inspect the original record.")
+        self.detail.setFont(make_mono_font())
+        self.detail.setPlaceholderText("Select an event to inspect the original record and source-specific fields.")
         splitter.addWidget(self.detail)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 1)
+        events_layout.addWidget(splitter, stretch=1)
 
-        layout.addWidget(splitter)
+        self.tabs.addTab(events_tab, "Events")
+
+        # --- Evidence tab -------------------------------------------- #
+        evidence_tab = QWidget()
+        ev_layout = QVBoxLayout(evidence_tab)
+        ev_layout.setContentsMargins(8, 8, 8, 8)
+        self.evidence_table = QTableWidget(0, 7)
+        self.evidence_table.setHorizontalHeaderLabels(
+            ["File", "Parser", "Records", "Status", "SHA-256", "Imported", "Diagnostics"]
+        )
+        self.evidence_table.verticalHeader().setVisible(False)
+        self.evidence_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.evidence_table.setAlternatingRowColors(True)
+        self.evidence_table.horizontalHeader().setStretchLastSection(True)
+        ev_layout.addWidget(self.evidence_table)
+        self.tabs.addTab(evidence_tab, "Evidence provenance")
+
+        layout.addWidget(self.tabs, stretch=1)
 
         self.status = QLabel("No events loaded.")
+        self.status.setObjectName("pageSubtitle")
         layout.addWidget(self.status)
 
         # Load initial data without blocking startup on a modal dialog.
         self.refresh(show_errors=False)
 
     # ------------------------------------------------------------------ #
+    # Import
+    # ------------------------------------------------------------------ #
+    def _import_log_dialog(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select log evidence file (read-only)",
+            "",
+            "Log files (*.log *.txt *.json *.jsonl *.csv *.evtx *.xml *.gz);;All files (*)",
+        )
+        if not file_path:
+            return
+        parser_name = self.parser_combo.currentData() or None
+        self.import_file(Path(file_path), parser_name=parser_name)
+
+    def import_file(self, file_path: Path, parser_name: Optional[str] = None) -> str:
+        """Queue a read-only log import on the background job manager."""
+        self.import_btn.setEnabled(False)
+        self.banner.set_notice(f"Importing {file_path.name}…", kind="info")
+
+        def _do_import(cancel=None):
+            importer = LogImporter(self._registry, self._db_path)
+            return importer.import_file(file_path, parser_name=parser_name, cancel=cancel)
+
+        self._import_job_id = self._job_manager.submit(_do_import)
+        return self._import_job_id
+
+    def _on_job_completed(self, job_id: str, result) -> None:
+        if job_id != self._import_job_id:
+            return
+        self._import_job_id = None
+        self.import_btn.setEnabled(True)
+        short_hash = result.file_hash[:12] if result.file_hash else ""
+        msg = (
+            f"Imported {Path(result.file_path).name}: {result.record_count} events "
+            f"(parser: {result.parser_name}, SHA-256: {short_hash}…, status: {result.status})."
+        )
+        kind = "ok" if result.status == "imported" else "warn"
+        self.banner.set_notice(msg, kind=kind)
+        self.refresh(show_errors=False)
+        self.data_changed.emit()
+
+    def _on_job_failed(self, job_id: str, error: str) -> None:
+        if job_id != self._import_job_id:
+            return
+        self._import_job_id = None
+        self.import_btn.setEnabled(True)
+        self.banner.set_notice(f"Import failed: {error}", kind="danger")
+
+    # ------------------------------------------------------------------ #
     # Data loading
     # ------------------------------------------------------------------ #
+    def set_db_path(self, db_path: Path) -> None:
+        self._db_path = Path(db_path)
+        self.refresh(show_errors=False)
+
     def refresh(self, *, show_errors: bool = True) -> None:
-        """Load events from the database (paginated)."""
+        """Load events and evidence provenance from SQLite (paginated)."""
         try:
             with get_connection(self._db_path) as conn:
                 rows = conn.execute(
@@ -155,17 +277,43 @@ class LogViewer(QWidget):
                     LIMIT 5000
                     """
                 ).fetchall()
+                ev_rows = conn.execute(
+                    """
+                    SELECT file_path, parser_name, record_count, status,
+                           file_hash, import_time, diagnostics
+                    FROM evidence
+                    ORDER BY id DESC
+                    LIMIT 500
+                    """
+                ).fetchall()
             data = [dict(r) for r in rows]
             self._all_rows = data
             self._apply_filter(self.search.text())
+            self._populate_evidence([dict(r) for r in ev_rows])
             self.status_message.emit(f"{len(data)} events loaded.")
         except Exception:
             log.exception("Failed to load events")
             self._all_rows = []
             self.model.set_rows([])
+            self.evidence_table.setRowCount(0)
             self.status.setText("Failed to load events from the database.")
             if show_errors:
                 QMessageBox.warning(self, "Error", "Failed to load events from the database.")
+
+    def _populate_evidence(self, rows: list[dict]) -> None:
+        self.evidence_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            vals = [
+                row.get("file_path") or "",
+                row.get("parser_name") or "",
+                str(row.get("record_count") or 0),
+                row.get("status") or "",
+                (row.get("file_hash") or "")[:16],
+                row.get("import_time") or "",
+                row.get("diagnostics") or "",
+            ]
+            for c, val in enumerate(vals):
+                self.evidence_table.setItem(i, c, QTableWidgetItem(val))
 
     def _apply_filter(self, text: str) -> None:
         """Filter cached rows without discarding unloaded matches."""
@@ -197,8 +345,7 @@ class LogViewer(QWidget):
         record = self.model.row_at(row)
         if record is None:
             return
-        pretty = self._format_detail(record)
-        self.detail.setPlainText(pretty)
+        self.detail.setPlainText(self._format_detail(record))
 
     @staticmethod
     def _format_detail(record: dict) -> str:
@@ -231,4 +378,3 @@ class LogViewer(QWidget):
         except Exception:
             lines.append(str(record.get("source_specific")))
         return "\n".join(lines)
-

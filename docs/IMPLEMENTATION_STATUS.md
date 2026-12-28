@@ -1,0 +1,68 @@
+# SENTINEL — Implementation Status
+
+**Last updated:** 2026-12-28  
+**Current version:** `0.1.0`  
+**Repository:** https://github.com/mabddev/sentinel
+
+This document tracks factual progress against every milestone in
+[`SENTINEL_PROJECT_SPECIFICATION.md`](../SENTINEL_PROJECT_SPECIFICATION.md)
+— separating what is **Done**, **Partial**, and **Remaining**.
+
+---
+
+## Summary Matrix
+
+| Milestone | Backend | Desktop UI | Status |
+|---|---|---|---|
+| **1 — Foundation** | Done | Done | Complete |
+| **2 — Evidence & Log Foundation** | Done (EVTX optional) | Done | Complete (optional `python-evtx` needed for binary `.evtx`) |
+| **3 — Network & Intelligence** | Partial (no VirusTotal, no dedicated intel service module) | Done (offline) | Mostly complete |
+| **4 — Tool Adapters & Hash Auditing** | Done | Done | Complete |
+| **5 — Configuration Builder** | Done | Done | Complete |
+| **6 — Correlation & Reports** | Done (PDF falls back to HTML without ReportLab/wkhtmltopdf) | Done | Mostly complete |
+| **7 — AI & Plugin Ecosystem** | Partial (live API calls stubbed; plugin loader metadata-only) | Done | Partial |
+| **Packaging & Installers** | Done (`install.sh`, `install.ps1`, `install.bat`, `pyproject.toml`) | — | Linux verified; Windows/macOS scripts pending runtime test |
+
+---
+
+## Detailed Breakdown
+
+### Milestone 1 — Foundation
+- **Done:** Project layout (`src/sentinel`), `pyproject.toml` with `sentinel` CLI entrypoint & `python -m sentinel`, PySide6 `MainWindow` with 10-page sidebar & status bar, live `system`/`light`/`dark` theme switching, `ConfigService`, SQLite initialization & migrations (schema v3), `JobManager` (`QThreadPool` bounded concurrency + cooperative cancellation), rotating structured logging, low-resource settings, starts with zero optional tools.
+- **Left:** Low-resource hardware benchmarking (4 GB RAM / dual-core startup & import throughput measurement); keyboard shortcut map across tabs; explicit unit tests for `EventBus` and `SettingsPanel` save/theme reload.
+
+### Milestone 2 — Evidence and Log Foundation
+- **Done:** `NormalizedEvent`, `Finding`, `EvidenceRecord` contracts; `ParserRegistry` with magic-byte/content/extension detection & streaming SHA-256; JSON/JSONL, CSV, plain-text, Syslog (RFC 3164/5424 incl. `.gz`), Windows Event XML, and graceful EVTX stub/adapter; `LogImporter` transactional persistence; **Log Analyzer UI** with background read-only import, parser override, non-destructive filter, raw/source-specific detail inspector, and Evidence provenance tab.
+- **Left:** Full binary EVTX parsing verification with `python-evtx` installed; Windows Event Log live export guidance; automated cross-platform fixture tests running inside CI on Windows & macOS; pagination controls beyond the 5,000-row query cap for very large investigations.
+
+### Milestone 3 — Network and Intelligence
+- **Done:** Streaming stdlib `PcapParser` (classic PCAP + basic PCAPNG, no Scapy required), IP/domain extraction & validation (`extract_ips`, `extract_domains`, `normalize_ip`), SQLite schema for captures/conversations/DNS/Tor snapshots/IOC datasets/matches; **Network Forensics UI** with async capture parsing, Conversations/DNS/Packets/Saved Captures tabs, and indicator extractor; **Threat Intelligence UI** importing local Tor relay lists & IOC CSV/text and running offline matching against stored events/conversations/DNS.
+- **Left:**
+  - Dedicated backend service module (`src/sentinel/modules/intelligence/`) to decouple Tor/IOC matching logic from `ThreatIntelPanel` (currently implemented inside the GUI panel).
+  - Persist Tor relay matches into a dedicated table (currently counted in the status banner because `ioc_matches.indicator_id` has an FK to `ioc_indicators`).
+  - Full IPv6 & deeper PCAPNG block parsing (optional Scapy integration path).
+  - Optional **VirusTotal** enrichment adapter with explicit consent, API-key env var, caching, and rate limiting.
+
+### Milestone 4 — Tool Adapters and Hash Auditing
+- **Done:** `BaseAdapter` contract (no shell interpolation, stdout/stderr separation, timeout, cancellation), executable detection & version check, `HashcatAdapter`, `NmapAdapter`, `TSharkAdapter`, `AdapterRegistry`; probabilistic `identify_hash` / `identify_hashes` with ambiguity reporting; `HashAuditWorkflow` with explicit authorization & default redaction; **Tool Center UI** and **Hash Intelligence UI**.
+- **Left:** Additional useful adapters (e.g., `john`, `yara`, `zeek`) if needed; live integration tests with mock executables exercising `run()`, timeout, cancellation, and error parsing; persisting tool run findings directly into the SQLite `findings` table from the UI.
+
+### Milestone 5 — Configuration Builder
+- **Done:** `ConfigGenerator` framework (`generate`, `validate`, `diff`, `backup`, `apply`, `compute_hash`), `UFWGenerator`, `NftablesGenerator` (UDP/TCP bug fixed), `FirewalldGenerator`, `WindowsFirewallGenerator`, `SSHConfigGenerator`; **Configuration Builder UI** with dynamic forms, preview, validation readout, unified diff, export, and backed-up apply behind explicit confirmation.
+- **Left:** Rollback action button in the UI (backups are created with `.sentinel-backup-*`, restoring is still manual); XML-escaping in `FirewalldGenerator` and input validation for port specs/CIDRs/quotes in `WindowsFirewallGenerator`; additional generators (only after framework hardening).
+
+### Milestone 6 — Correlation and Reports
+- **Done:** `CorrelationEngine` with deterministic rules and fixed numeric severity ranking/sorting, `InvestigationTimeline`, `ReportExporter` (JSON, HTML-escaped HTML, PDF via optional `wkhtmltopdf`/`reportlab` with HTML fallback); **Investigations UI** with Findings table, manual finding creation, correlation clusters, filterable timeline, and report export.
+- **Left:** Automated detection rules generating findings from imported events/PCAPs (currently findings are added manually or by tests); editing/reviewing/dismissing finding status (`new`/`reviewed`/`dismissed`/`confirmed`) in the UI; richer styled HTML report layout (tables separating observed facts from interpretations); optional evidence relationship view if performance permits.
+
+### Milestone 7 — AI and Plugin Ecosystem
+- **Done:** `AIProvider`, `AIProviderConfig`, `AIResponse`, `AIProviderRegistry`, `OpenAICompatibleProvider`, `OllamaProvider` (local-only flag + `/api/tags` check), consent & redaction flags; `PluginManifest`, `PluginInfo`, `PluginRegistry` with approval gating for `system_access`/`network`/`admin`/`root`; **AI Assistant & Plugins UI**.
+- **Left:**
+  - **Live LLM completion calls** in `OpenAICompatibleProvider.generate()` and `OllamaProvider.generate()` (currently both return placeholder hypothesis text).
+  - Real redaction utility (IPs/usernames/secrets/tokens) before sending prompt context.
+  - Plugin discovery & safe manifest loading from a user plugins directory (with compatibility version checks and documented third-party plugin security guide).
+  - In-UI API endpoint / model / env-var configuration for AI providers (using OS keyring or env vars, never `settings.json`).
+
+### Packaging, Distribution & QA
+- **Done:** `pyproject.toml` console script (`sentinel`), `python -m sentinel`, `--version`/`--help`, POSIX `install.sh` (verified on Linux), Windows `install.ps1` + `install.bat`, GitHub Actions CI matrix, issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`.
+- **Left:** Runtime verification of `install.ps1`/`install.bat` on Windows and `install.sh` on macOS; standalone native bundles (PyInstaller / Briefcase / AppImage / MSI) if desired for users without Python; app icon asset referenced by `.desktop` entry and window icon.
