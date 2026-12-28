@@ -33,6 +33,9 @@ class Finding:
     rule_version: Optional[str] = None
     timestamp: Optional[str] = None
     status: str = "new"  # new | reviewed | dismissed | confirmed
+    source_ip: Optional[str] = None
+    username: Optional[str] = None
+    hostname: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,4 +55,7 @@ class Finding:
             "rule_version": self.rule_version,
             "timestamp": self.timestamp,
             "status": self.status,
+            "source_ip": self.source_ip,
+            "username": self.username,
+            "hostname": self.hostname,
         }
