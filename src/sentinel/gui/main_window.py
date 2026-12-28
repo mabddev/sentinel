@@ -6,6 +6,8 @@ No browser engine is used; everything is standard PySide6 widgets.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtWidgets import (
     QFrame,
@@ -121,7 +123,8 @@ class MainWindow(QMainWindow):
         self._add_page("dashboard", self.dashboard)
 
         # Log Analyzer (real)
-        db_path = default_db_path()
+        configured_db = self._config.settings.database_path if self._config else ""
+        db_path = Path(configured_db) if configured_db else default_db_path()
         self.log_viewer = LogViewer(db_path)
         self._add_page("logs", self.log_viewer)
 

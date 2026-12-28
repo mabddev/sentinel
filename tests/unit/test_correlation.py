@@ -215,6 +215,51 @@ def test_severity_boost():
     assert ip_clusters[0].severity == "low"  # boosted from info
 
 
+def test_severity_ranking_and_sorting():
+    engine = CorrelationEngine()
+    findings = [
+        Finding(
+            finding_id="f1",
+            category="a",
+            severity="low",
+            confidence="low",
+            title="Low",
+            explanation="x",
+            source_ip="10.0.0.1",
+        ),
+        Finding(
+            finding_id="f2",
+            category="a",
+            severity="critical",
+            confidence="high",
+            title="Critical",
+            explanation="x",
+            source_ip="10.0.0.1",
+        ),
+        Finding(
+            finding_id="f3",
+            category="b",
+            severity="info",
+            confidence="low",
+            title="Info 1",
+            explanation="x",
+            source_ip="10.0.0.2",
+        ),
+        Finding(
+            finding_id="f4",
+            category="b",
+            severity="info",
+            confidence="low",
+            title="Info 2",
+            explanation="x",
+            source_ip="10.0.0.2",
+        ),
+    ]
+    clusters = engine.correlate(findings)
+    assert clusters[0].severity == "critical"
+    assert clusters[-1].severity == "low"
+
+
 # ------------------------------------------------------------------ #
 # InvestigationTimeline
 # ------------------------------------------------------------------ #
@@ -305,12 +350,14 @@ def test_export_json(tmp_path):
 
 def test_export_html(tmp_path):
     exporter = ReportExporter(output_dir=tmp_path)
-    data = {"key": "value"}
+    data = {"key": "value", "note": "<script>alert(1)</script>"}
     path = exporter.export_html(data, "test-report")
     assert path.is_file()
     content = path.read_text(encoding="utf-8")
     assert "SENTINEL Report" in content
     assert "test-report" in content
+    assert "<script>alert(1)</script>" not in content
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in content
 
 
 def test_export_pdf_falls_back_to_html(tmp_path):

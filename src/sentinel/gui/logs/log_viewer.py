@@ -90,6 +90,7 @@ class LogViewer(QWidget):
     def __init__(self, db_path, parent=None):
         super().__init__(parent)
         self._db_path = db_path
+        self._all_rows: list[dict] = []
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -134,46 +135,55 @@ class LogViewer(QWidget):
         self.status = QLabel("No events loaded.")
         layout.addWidget(self.status)
 
-        # Load initial data.
-        self.refresh()
+        # Load initial data without blocking startup on a modal dialog.
+        self.refresh(show_errors=False)
 
     # ------------------------------------------------------------------ #
     # Data loading
     # ------------------------------------------------------------------ #
-    def refresh(self) -> None:
+    def refresh(self, *, show_errors: bool = True) -> None:
         """Load events from the database (paginated)."""
         try:
             with get_connection(self._db_path) as conn:
                 rows = conn.execute(
                     """
                     SELECT timestamp, platform, source, event_type, event_id,
-                           severity, source_ip, username, hostname, message,
-                           raw_event, source_specific, id
+                           severity, source_ip, destination_ip, username,
+                           hostname, message, raw_event, source_specific, id
                     FROM events
                     ORDER BY timestamp DESC
                     LIMIT 5000
                     """
                 ).fetchall()
             data = [dict(r) for r in rows]
-            self.model.set_rows(data)
-            self.status.setText(f"{len(data)} events loaded.")
+            self._all_rows = data
+            self._apply_filter(self.search.text())
             self.status_message.emit(f"{len(data)} events loaded.")
         except Exception:
             log.exception("Failed to load events")
-            QMessageBox.warning(self, "Error", "Failed to load events from the database.")
+            self._all_rows = []
+            self.model.set_rows([])
+            self.status.setText("Failed to load events from the database.")
+            if show_errors:
+                QMessageBox.warning(self, "Error", "Failed to load events from the database.")
 
-    def _on_search_changed(self, text: str) -> None:
-        """Filter the table client-side by search text."""
+    def _apply_filter(self, text: str) -> None:
+        """Filter cached rows without discarding unloaded matches."""
         if not text:
-            self.refresh()
+            self.model.set_rows(list(self._all_rows))
+            self.status.setText(f"{len(self._all_rows)} events loaded.")
             return
         pattern = text.lower()
         filtered = [
-            r for r in self.model._rows
+            r for r in self._all_rows
             if any(pattern in str(r.get(c[0], "") or "").lower() for c in COLUMNS)
         ]
         self.model.set_rows(filtered)
         self.status.setText(f"{len(filtered)} events matching '{text}'.")
+
+    def _on_search_changed(self, text: str) -> None:
+        """Filter the table client-side by search text."""
+        self._apply_filter(text)
 
     # ------------------------------------------------------------------ #
     # Selection -> detail
@@ -209,7 +219,6 @@ class LogViewer(QWidget):
             "--- Raw event ---",
         ]
         try:
-            import json
             raw = json.loads(record.get("raw_event") or "{}")
             lines.append(json.dumps(raw, indent=2, default=str))
         except Exception:

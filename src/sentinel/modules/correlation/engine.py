@@ -120,7 +120,11 @@ class CorrelationEngine:
                 last_seen = max(timestamps) if timestamps else None
 
                 severity = self._boost_severity(
-                    max((f.severity for f in group_findings if f.severity), default="info"),
+                    max(
+                        (f.severity for f in group_findings if f.severity),
+                        key=self._severity_rank,
+                        default="info",
+                    ),
                     rule.severity_boost,
                 )
 
@@ -144,8 +148,21 @@ class CorrelationEngine:
                     )
                 )
 
-        clusters.sort(key=lambda c: (c.severity, c.first_seen or ""))
+        clusters.sort(key=lambda c: (-self._severity_rank(c.severity), c.first_seen or ""))
         return clusters
+
+    @staticmethod
+    def _severity_rank(severity: str) -> int:
+        ranks = {
+            "info": 0,
+            "low": 1,
+            "warning": 2,
+            "medium": 2,
+            "error": 3,
+            "high": 3,
+            "critical": 4,
+        }
+        return ranks.get((severity or "").lower(), 0)
 
     @staticmethod
     def _cluster_id(rule_id: str, key: tuple) -> str:
@@ -158,8 +175,11 @@ class CorrelationEngine:
     @staticmethod
     def _boost_severity(current: str, boost: str) -> str:
         order = ["info", "low", "medium", "high", "critical"]
+        normalized = {"warning": "medium", "error": "high"}.get(
+            (current or "").lower(), (current or "").lower()
+        )
         try:
-            idx = order.index(current.lower())
+            idx = order.index(normalized)
         except ValueError:
             idx = 0
         boost_map = {"none": 0, "low": 1, "medium": 2, "high": 3}

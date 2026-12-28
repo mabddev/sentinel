@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,13 +8,22 @@ version = "0.1.0"
 description = "Offline-first desktop cybersecurity analysis, investigation, and configuration platform."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "SENTINEL Project" },
 ]
 dependencies = [
     "PySide6>=6.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mabddev/sentinel"
+Repository = "https://github.com/mabddev/sentinel"
+Issues = "https://github.com/mabddev/sentinel/issues"
+
+[project.scripts]
+sentinel = "sentinel.app:main"
 
 [project.optional-dependencies]
 dev = [

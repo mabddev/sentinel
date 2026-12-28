@@ -39,6 +39,66 @@ SENTINEL is a cross-platform desktop application for Windows and Linux that prov
 
 See `SENTINEL_PROJECT_SPECIFICATION.md` for the full governing specification.
 
+## Installation
+
+SENTINEL installs into an isolated user virtual environment so it never modifies
+your system Python packages (PEP 668 safe, no `sudo` or administrator rights
+required). The installer places a `sentinel` launcher on your `PATH` so you can
+run `sentinel` from any terminal without activating a virtual environment.
+
+Requires **Python 3.9+**.
+
+### Linux / macOS / WSL / BSD
+
+From a local clone:
+
+```sh
+./install.sh
+```
+
+Or directly from GitHub:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mabddev/sentinel/master/install.sh | sh
+```
+
+Useful flags:
+
+- `./install.sh --editable` — editable install from local checkout
+- `./install.sh --dev` — include `pytest` and `pytest-qt`
+- `./install.sh --no-path` — skip shell profile `PATH` update
+- `./install.sh --no-desktop` — skip Linux `.desktop` launcher creation
+- `./install.sh --uninstall` — remove the isolated venv, launcher, and `.desktop` entry (preserves user data/settings/DB)
+
+### Windows
+
+From PowerShell in a local clone:
+
+```powershell
+.\install.ps1
+```
+
+Or double-click / run from Command Prompt:
+
+```bat
+install.bat
+```
+
+Useful flags: `-Editable`, `-Dev`, `-NoPath`, `-Uninstall`.
+
+### Usage
+
+After opening a new terminal:
+
+```sh
+sentinel            # Launch the desktop GUI
+sentinel --version  # Verify installation without starting the GUI
+sentinel --help     # Show CLI options
+```
+
+You can also run `python -m sentinel` or `python -m sentinel.app` inside any
+environment where SENTINEL is installed.
+
 ## Development
 
 This project uses a virtual environment to avoid modifying the system Python (PEP 668).
@@ -52,7 +112,8 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 
 # Run the application
-python -m sentinel.app
+sentinel
+# (or: python -m sentinel)
 
 # Run tests
 pytest

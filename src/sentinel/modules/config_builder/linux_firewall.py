@@ -108,7 +108,7 @@ class NftablesGenerator(ConfigGenerator):
         for port in config_values.get("allowed_ports", []):
             proto = "tcp" if "/" not in port else port.split("/")[1]
             port_num = port.split("/")[0]
-            lines.append(f'    tcp dport {port_num} accept')
+            lines.append(f"    {proto} dport {port_num} accept")
 
         lines.append("  }")
         lines.append("  chain output {")

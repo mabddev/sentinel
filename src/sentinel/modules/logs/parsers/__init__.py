@@ -28,7 +28,6 @@ def parse_timestamp(value: Optional[str]) -> Optional[str]:
         "%Y-%m-%dT%H:%M:%SZ",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%d %H:%M:%S",
-        "%b %d %H:%M:%S",  # syslog without year
     ):
         try:
             dt = datetime.strptime(value, fmt)
@@ -37,6 +36,14 @@ def parse_timestamp(value: Optional[str]) -> Optional[str]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.isoformat()
+    # Syslog RFC 3164 omits the year; supply an explicit placeholder year
+    # (1900) to avoid Python 3.14+/3.15 deprecation warnings without fabricating
+    # the current year.
+    try:
+        dt = datetime.strptime(f"1900 {value}", "%Y %b %d %H:%M:%S")
+        return dt.replace(tzinfo=timezone.utc).isoformat()
+    except ValueError:
+        pass
     # Fallback: return as-is so it can be inspected in raw_event.
     return value
 

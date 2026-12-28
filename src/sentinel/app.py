@@ -7,68 +7,85 @@ optional cybersecurity tools to start.
 
 from __future__ import annotations
 
+import argparse
+import logging
 import sys
+from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
-
-from sentinel.core.config import ConfigService
-from sentinel.core.database import init_database
-from sentinel.core.job_manager import JobManager
-from sentinel.core.logging import setup_logging
-from sentinel.gui.main_window import MainWindow
+from sentinel import __version__
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sentinel",
+        description=(
+            "Offline-first desktop cybersecurity analysis, investigation, "
+            "and configuration platform."
+        ),
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"SENTINEL {__version__}",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
     """Run the SENTINEL application.
 
     Returns the Qt application exit code.
     """
-    # 1. Structured logging (console + rotating file).  Bootstrap with INFO;
-    # reconfigure to the persisted level after settings load.
-    import logging
+    args_in = sys.argv[1:] if argv is None else argv
+    _parser = _build_parser()
+    _known, qt_args = _parser.parse_known_args(args_in)
+
+    from PySide6.QtWidgets import QApplication
+
+    from sentinel.core.config import ConfigService
+    from sentinel.core.database import init_database
+    from sentinel.core.job_manager import JobManager
+    from sentinel.core.logging import get_logger, setup_logging
+    from sentinel.gui.main_window import MainWindow
+
+    # 1. Qt application first — QStandardPaths needs the application name
+    #    set before it can return consistent app-specific data directories.
+    app = QApplication([sys.argv[0], *qt_args])
+    app.setApplicationName("SENTINEL")
+    app.setApplicationVersion(__version__)
+    app.setOrganizationName("SENTINEL Project")
+
+    # 2. Structured logging (console + rotating file).
     setup_logging(level=logging.INFO)
-    from sentinel.core.logging import get_logger
     log = get_logger(__name__)
+    log.info("Starting SENTINEL v%s", __version__)
 
-    log.info("Starting SENTINEL v0.1.0")
-
-    # 2. Settings (defaults first, then persisted values).
+    # 3. Settings (defaults first, then persisted values).
     config = ConfigService()
     config.load()
 
     # Reconfigure logging to honor the persisted log level.
-    import logging
     level = getattr(logging, config.settings.log_level.upper(), logging.INFO)
     setup_logging(level=level)
     log = get_logger(__name__)
-    log.info("Settings loaded: low_resource_mode=%s, max_jobs=%s",
-             config.settings.low_resource_mode, config.settings.max_concurrent_jobs)
+    log.info(
+        "Settings loaded: low_resource_mode=%s, max_jobs=%s",
+        config.settings.low_resource_mode,
+        config.settings.max_concurrent_jobs,
+    )
 
-    # 3. Database initialization + migrations.
-    db_path = None
-    if config.settings.database_path:
-        from pathlib import Path
-        db_path = Path(config.settings.database_path)
+    # 4. Database initialization + migrations.
+    db_path = Path(config.settings.database_path) if config.settings.database_path else None
     try:
         init_database(db_path)
         log.info("Database initialized")
     except Exception:
         log.exception("Failed to initialize database; continuing without persistent storage")
 
-    # 4. Qt application + main window.
-    app = QApplication(sys.argv)
-    app.setApplicationName("SENTINEL")
-    app.setApplicationVersion("0.1.0")
-    app.setOrganizationName("SENTINEL Project")
-
-    # Low-resource mode: reduce UI effects if requested.
-    if config.settings.low_resource_mode:
-        log.info("Low-resource mode enabled")
-
-    # Bounded job manager based on settings.
-    job_manager = JobManager(max_concurrent=config.settings.max_concurrent_jobs)
-
+    # 5. Main window + background job manager.
     window = MainWindow(config)
+    window.job_manager = JobManager(max_concurrent=config.settings.max_concurrent_jobs, parent=window)
     window.show()
 
     log.info("SENTINEL shell is ready")

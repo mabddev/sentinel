@@ -11,6 +11,7 @@ Per project specification section 20 (Milestone 6):
 
 from __future__ import annotations
 
+import html
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -143,13 +144,14 @@ class ReportExporter:
 
     @staticmethod
     def _render_html(report_name: str, data: dict) -> str:
-        """Render a simple HTML report."""
-        json_str = json.dumps(data, indent=2, default=str)
+        """Render a simple HTML report with escaped dynamic content."""
+        safe_name = html.escape(report_name)
+        json_str = html.escape(json.dumps(data, indent=2, default=str))
         return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>SENTINEL Report: {report_name}</title>
+<title>SENTINEL Report: {safe_name}</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; margin: 2rem; }}
   h1 {{ color: #2c3e50; }}
@@ -160,7 +162,7 @@ class ReportExporter:
 </head>
 <body>
   <h1>SENTINEL Report</h1>
-  <p class="meta"><b>Report:</b> {report_name}</p>
+  <p class="meta"><b>Report:</b> {safe_name}</p>
   <p class="meta"><b>Generated:</b> {datetime.now(timezone.utc).isoformat()}</p>
   <div class="section">
     <h2>Report Data</h2>

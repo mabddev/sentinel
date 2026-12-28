@@ -104,13 +104,14 @@ def test_ufw_apply_no_existing_file(tmp_path):
 # ------------------------------------------------------------------ #
 def test_nftables_generate():
     gen = NftablesGenerator()
-    result = gen.generate({"allowed_ports": ["22/tcp", "80/tcp"]})
+    result = gen.generate({"allowed_ports": ["22/tcp", "80/tcp", "53/udp"]})
     assert result.config_type == "nftables-firewall"
     assert result.platform == "linux"
     assert "table inet filter" in result.content
     assert "chain input" in result.content
     assert "tcp dport 22 accept" in result.content
     assert "tcp dport 80 accept" in result.content
+    assert "udp dport 53 accept" in result.content
     assert result.validation.valid is True
 
 
