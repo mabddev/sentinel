@@ -116,15 +116,15 @@ def test_malformed_file_degrades_gracefully(tmp_path):
     assert evidence.status in ("imported", "partial", "failed")
 
 
-def test_database_migration_to_version_2(tmp_path):
+def test_database_migration_to_version_3(tmp_path):
     db_path = tmp_path / "sentinel.db"
     init_database(db_path)
 
     from sentinel.core.database import SCHEMA_VERSION, get_connection
-    assert SCHEMA_VERSION == 2
+    assert SCHEMA_VERSION == 3
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
-        assert row["version"] == 2
+        assert row["version"] == 3
         # Tables exist.
         tables = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
@@ -133,3 +133,11 @@ def test_database_migration_to_version_2(tmp_path):
         assert "evidence" in names
         assert "events" in names
         assert "findings" in names
+        assert "pcap_captures" in names
+        assert "conversations" in names
+        assert "dns_queries" in names
+        assert "tor_snapshots" in names
+        assert "tor_relays" in names
+        assert "ioc_datasets" in names
+        assert "ioc_indicators" in names
+        assert "ioc_matches" in names

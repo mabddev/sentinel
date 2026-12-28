@@ -21,7 +21,7 @@ log = get_logger(__name__)
 
 # The current schema version.  Increment this whenever the schema changes and
 # add a corresponding migration function below.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Migration functions keyed by the version they bring the database *to*.
 MigrationFn = Callable[[sqlite3.Connection], None]
@@ -174,6 +174,156 @@ def _migration_evidence_and_events(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_category ON findings(category)")
     conn.execute(
         "UPDATE schema_version SET version = 2 WHERE version = 1"
+    )
+
+
+@register_migration(3)
+def _migration_network_and_intelligence(conn: sqlite3.Connection) -> None:
+    """Create PCAP capture, conversation, DNS, Tor snapshot, IOC, and match tables."""
+    # --- PCAP captures ------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pcap_captures (
+            id INTEGER PRIMARY KEY,
+            file_path TEXT NOT NULL,
+            file_hash TEXT NOT NULL,
+            file_size INTEGER,
+            import_time TEXT NOT NULL,
+            capture_start TEXT,
+            capture_end TEXT,
+            packet_count INTEGER DEFAULT 0,
+            protocol_summary TEXT,
+            diagnostics TEXT,
+            status TEXT DEFAULT 'imported'
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pcap_captures_hash ON pcap_captures(file_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pcap_captures_time ON pcap_captures(import_time)")
+
+    # --- Conversations ------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS conversations (
+            id INTEGER PRIMARY KEY,
+            capture_id INTEGER REFERENCES pcap_captures(id),
+            src_ip TEXT NOT NULL,
+            dst_ip TEXT NOT NULL,
+            src_port INTEGER,
+            dst_port INTEGER,
+            protocol TEXT,
+            packet_count INTEGER DEFAULT 0,
+            byte_count INTEGER DEFAULT 0,
+            first_seen TEXT,
+            last_seen TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_capture ON conversations(capture_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_src_ip ON conversations(src_ip)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_dst_ip ON conversations(dst_ip)")
+
+    # --- DNS queries --------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dns_queries (
+            id INTEGER PRIMARY KEY,
+            capture_id INTEGER REFERENCES pcap_captures(id),
+            query_name TEXT NOT NULL,
+            query_type TEXT,
+            response_code TEXT,
+            timestamp TEXT,
+            src_ip TEXT,
+            dst_ip TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dns_queries_capture ON dns_queries(capture_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dns_queries_name ON dns_queries(query_name)")
+
+    # --- Tor relay snapshots ------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tor_snapshots (
+            id INTEGER PRIMARY KEY,
+            snapshot_date TEXT NOT NULL,
+            source TEXT NOT NULL,
+            import_time TEXT NOT NULL,
+            record_count INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'imported'
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tor_snapshots_date ON tor_snapshots(snapshot_date)")
+
+    # --- Tor relays ---------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tor_relays (
+            id INTEGER PRIMARY KEY,
+            snapshot_id INTEGER REFERENCES tor_snapshots(id),
+            ip_address TEXT NOT NULL,
+            nickname TEXT,
+            flags TEXT,
+            is_exit INTEGER DEFAULT 0
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tor_relays_snapshot ON tor_relays(snapshot_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tor_relays_ip ON tor_relays(ip_address)")
+
+    # --- IOC datasets -------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ioc_datasets (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            import_time TEXT NOT NULL,
+            indicator_count INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'imported'
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ioc_datasets_name ON ioc_datasets(name)")
+
+    # --- IOC indicators ------------------------------------------------ #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ioc_indicators (
+            id INTEGER PRIMARY KEY,
+            dataset_id INTEGER REFERENCES ioc_datasets(id),
+            indicator_type TEXT NOT NULL,  -- ip | domain | url | hash
+            value TEXT NOT NULL,
+            confidence TEXT,
+            first_seen TEXT,
+            last_seen TEXT,
+            source TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ioc_indicators_dataset ON ioc_indicators(dataset_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ioc_indicators_type_value ON ioc_indicators(indicator_type, value)")
+
+    # --- IOC matches --------------------------------------------------- #
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ioc_matches (
+            id INTEGER PRIMARY KEY,
+            indicator_id INTEGER REFERENCES ioc_indicators(id),
+            matched_value TEXT NOT NULL,
+            match_type TEXT NOT NULL,  -- event | conversation | dns | hash
+            source_file TEXT,
+            record_reference TEXT,
+            timestamp TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ioc_matches_indicator ON ioc_matches(indicator_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ioc_matches_value ON ioc_matches(matched_value)")
+
+    conn.execute(
+        "UPDATE schema_version SET version = 3 WHERE version = 2"
     )
 
 
