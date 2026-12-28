@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environment
+.venv/
+venv/
+ENV/
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# SENTINEL application data (user data lives outside the source tree)
+.sentinel/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# OS
+.DS_Store
+Thumbs.db
