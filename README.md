@@ -4,9 +4,9 @@ Offline-first desktop cybersecurity analysis, investigation, tool-orchestration,
 
 ## Project status
 
-Milestones 1–5 complete (Foundation, Evidence/Log foundation, Network &
-intelligence, Tool adapters & hash auditing, Configuration Builder).
-Milestone 6 (Correlation & reports) in progress.
+Milestones 1–7 complete (Foundation, Evidence/Log foundation, Network &
+intelligence, Tool adapters & hash auditing, Configuration Builder,
+Correlation & reports, AI & plugin ecosystem).
 
 ## Overview
 
