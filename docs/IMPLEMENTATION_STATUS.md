@@ -45,7 +45,8 @@ This document tracks factual progress against every milestone in
 
 ### Milestone 5 — Configuration Builder
 - **Done:** `ConfigGenerator` framework (`generate`, `validate`, `diff`, `backup`, `apply`, `compute_hash`), `UFWGenerator`, `NftablesGenerator` (UDP/TCP bug fixed), `FirewalldGenerator`, `WindowsFirewallGenerator`, `SSHConfigGenerator`; **Configuration Builder UI** with dynamic forms, preview, validation readout, unified diff, export, and backed-up apply behind explicit confirmation.
-- **Left:** Rollback action button in the UI (backups are created with `.sentinel-backup-*`, restoring is still manual); XML-escaping in `FirewalldGenerator` and input validation for port specs/CIDRs/quotes in `WindowsFirewallGenerator`; additional generators (only after framework hardening).
+- **Done (follow-up):** `ConfigGenerator.rollback()` with same-directory and `.sentinel-backup-*` marker checks plus collision-safe microsecond backup names and non-destructive safety backup before restoring; Rollback action in the UI; `validators.py` enforcing strict port/zone/PowerShell display-name/CIDR validation; XML escaping (text + attributes) and `ElementTree` well-formedness checks in `FirewalldGenerator`; hardened UFW/nftables/Windows generators.
+- **Left:** Additional generators (only after framework hardening).
 
 ### Milestone 6 — Correlation and Reports
 - **Done:** `CorrelationEngine` with deterministic rules and fixed numeric severity ranking/sorting, `InvestigationTimeline`, `ReportExporter` (JSON, HTML-escaped HTML, PDF via optional `wkhtmltopdf`/`reportlab` with HTML fallback); **Investigations UI** with Findings table, manual finding creation, correlation clusters, filterable timeline, and report export.

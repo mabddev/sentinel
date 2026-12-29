@@ -5,6 +5,7 @@ All notable changes to SENTINEL are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Configuration Builder rollback button and `ConfigGenerator.rollback()` (same-directory/marker checks, collision-safe backups, safety backup before restore); strict validators for ports, zones, PowerShell display names, and CIDRs; XML-safe firewalld generation with well-formedness validation.
 - Dedicated offline `IntelligenceService` (`src/sentinel/modules/intelligence/`) decoupling Tor/IOC imports and matching from the GUI; SQLite schema v4 persists Tor relay sightings in `tor_matches` with relay/snapshot references.
 - Optional, strictly opt-in `VirusTotalAdapter` with explicit consent, `SENTINEL_VT_KEY` env var, single-indicator transmission, local SQLite cache (`vt_cache`), rate limiting, and background off-GUI-thread lookup.
 - Live optional AI completions for OpenAI-compatible and local Ollama providers (off-GUI-thread via `JobManager`), with consent enforcement, sensitive-data redaction, in-memory endpoint/model/env-var configuration, and local-only loopback guard.
