@@ -58,6 +58,7 @@ class ConfigBuilderPanel(QWidget):
             "ssh": SSHConfigGenerator(),
         }
         self._last_generated: Optional[GeneratedConfig] = None
+        self._last_backup: Optional[Path] = None
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -155,6 +156,10 @@ class ConfigBuilderPanel(QWidget):
         self.apply_btn.setEnabled(False)
         self.apply_btn.clicked.connect(self._apply_dialog)
 
+        self.rollback_btn = QPushButton("Rollback backup…")
+        self.rollback_btn.clicked.connect(self._rollback_dialog)
+
+        action_row.addWidget(self.rollback_btn)
         action_row.addWidget(self.export_btn)
         action_row.addWidget(self.apply_btn)
         root.addLayout(action_row)
@@ -394,8 +399,44 @@ class ConfigBuilderPanel(QWidget):
         try:
             backup = gen.apply(target, self._last_generated)
             if backup:
+                self._last_backup = backup
+                self.existing_path_edit.setText(str(target))
                 self.banner.set_notice(f"Applied to {target}. Backup saved at {backup}.", kind="ok")
             else:
+                self._last_backup = None
+                self.existing_path_edit.setText(str(target))
                 self.banner.set_notice(f"Applied to {target} (no previous file existed).", kind="ok")
         except Exception as exc:
             self.banner.set_notice(f"Failed to apply configuration: {exc}", kind="danger")
+
+    def _rollback_dialog(self) -> None:
+        default_backup = str(self._last_backup) if self._last_backup else ""
+        backup_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select SENTINEL backup file to restore",
+            default_backup,
+            "SENTINEL backups (*.sentinel-backup-*);;All files (*)",
+        )
+        if not backup_str:
+            return
+        backup = Path(backup_str)
+        # Strip the trailing .sentinel-backup-<timestamp> suffix to derive target.
+        marker = ".sentinel-backup-"
+        target = backup.with_name(backup.name.split(marker)[0]) if marker in backup.name else backup
+
+        reply = QMessageBox.warning(
+            self,
+            "Confirm configuration rollback",
+            f"Restore backup:\n  {backup}\n\nto target:\n  {target}\n\n"
+            "The current target file will be backed up before restoration. Proceed?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        key = self.target_combo.currentData()
+        try:
+            self._generators[key].rollback(backup, target)
+            self.banner.set_notice(f"Rolled back {target} from {backup.name}.", kind="ok")
+        except Exception as exc:
+            self.banner.set_notice(f"Rollback failed: {exc}", kind="danger")

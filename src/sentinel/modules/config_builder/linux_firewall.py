@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Optional
 
 from sentinel.modules.config_builder.framework import ConfigGenerator, GeneratedConfig, ValidationResult
+from sentinel.modules.config_builder.validators import validate_port_spec, validate_zone
+from xml.sax.saxutils import escape, quoteattr
 
 
 class UFWGenerator(ConfigGenerator):
@@ -33,11 +35,17 @@ class UFWGenerator(ConfigGenerator):
         lines.append("")
 
         # Allowed services/ports
+        port_errors: list[str] = []
         allowed_ports = config_values.get("allowed_ports", [])
         if allowed_ports:
             lines.append("# Allowed ports")
             for port in allowed_ports:
-                lines.append(f"{port}")
+                spec = str(port)
+                err = validate_port_spec(spec)
+                if err:
+                    port_errors.append(err)
+                    continue
+                lines.append(f"{spec}")
             lines.append("")
 
         # Denied ports
@@ -45,7 +53,12 @@ class UFWGenerator(ConfigGenerator):
         if denied_ports:
             lines.append("# Denied ports")
             for port in denied_ports:
-                lines.append(f"deny {port}")
+                spec = str(port)
+                err = validate_port_spec(spec)
+                if err:
+                    port_errors.append(err)
+                    continue
+                lines.append(f"deny {spec}")
             lines.append("")
 
         # Logging
@@ -54,6 +67,8 @@ class UFWGenerator(ConfigGenerator):
 
         content = "\n".join(lines) + "\n"
         validation = self.validate(content)
+        validation.errors = port_errors + validation.errors
+        validation.valid = len(validation.errors) == 0
         return GeneratedConfig(
             config_type=self.config_type,
             platform=self.platform,
@@ -105,9 +120,15 @@ class NftablesGenerator(ConfigGenerator):
         lines.append("")
 
         # Allowed ports
+        port_errors: list[str] = []
         for port in config_values.get("allowed_ports", []):
-            proto = "tcp" if "/" not in port else port.split("/")[1]
-            port_num = port.split("/")[0]
+            spec = str(port)
+            err = validate_port_spec(spec)
+            if err:
+                port_errors.append(err)
+                continue
+            proto = "tcp" if "/" not in spec else spec.split("/")[1]
+            port_num = spec.split("/")[0]
             lines.append(f"    {proto} dport {port_num} accept")
 
         lines.append("  }")
@@ -119,6 +140,8 @@ class NftablesGenerator(ConfigGenerator):
 
         content = "\n".join(lines) + "\n"
         validation = self.validate(content)
+        validation.errors = port_errors + validation.errors
+        validation.valid = len(validation.errors) == 0
         return GeneratedConfig(
             config_type=self.config_type,
             platform=self.platform,
@@ -143,30 +166,42 @@ class NftablesGenerator(ConfigGenerator):
 
 
 class FirewalldGenerator(ConfigGenerator):
-    """Generates firewalld configuration for Linux."""
+    """Generates firewalld configuration for Linux with XML-safe escaping."""
 
     config_type = "firewalld-firewall"
     platform = "linux"
 
     def generate(self, config_values: dict, template: str = "default") -> GeneratedConfig:
-        zone = config_values.get("zone", "public")
+        raw_zone = str(config_values.get("zone", "public"))
+        errors: list[str] = []
+        zone_err = validate_zone(raw_zone)
+        if zone_err:
+            errors.append(zone_err)
+
         lines = []
-        lines.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
-        lines.append(f"<zone>")
-        lines.append(f"  <short>SENTINEL {zone}</short>")
-        lines.append(f"  <description>SENTINEL-generated firewalld zone</description>")
+        lines.append('<?xml version="1.0" encoding="utf-8"?>')
+        lines.append("<zone>")
+        lines.append(f"  <short>{escape('SENTINEL ' + raw_zone)}</short>")
+        lines.append("  <description>SENTINEL-generated firewalld zone</description>")
 
         for port in config_values.get("allowed_ports", []):
-            proto = "tcp" if "/" not in port else port.split("/")[1]
-            port_num = port.split("/")[0]
-            lines.append(f'  <port port="{port_num}" protocol="{proto}"/>')
+            spec = str(port)
+            err = validate_port_spec(spec)
+            if err:
+                errors.append(err)
+                continue
+            proto = "tcp" if "/" not in spec else spec.split("/")[1]
+            port_num = spec.split("/")[0]
+            lines.append(f"  <port port={quoteattr(port_num)} protocol={quoteattr(proto)}/>")
 
-        lines.append(f"  <service name=\"dhcpv6-client\"/>")
-        lines.append(f"</zone>")
+        lines.append('  <service name="dhcpv6-client"/>')
+        lines.append("</zone>")
         lines.append("")
 
         content = "\n".join(lines) + "\n"
         validation = self.validate(content)
+        validation.errors = errors + validation.errors
+        validation.valid = len(validation.errors) == 0
         return GeneratedConfig(
             config_type=self.config_type,
             platform=self.platform,
@@ -177,11 +212,19 @@ class FirewalldGenerator(ConfigGenerator):
         )
 
     def validate(self, content: str) -> ValidationResult:
+        import xml.etree.ElementTree as ET
+
         errors: list[str] = []
         if "<zone>" not in content:
             errors.append("Missing zone element")
         if "</zone>" not in content:
             errors.append("Missing closing zone element")
+        try:
+            root = ET.fromstring(content)
+            if root.tag != "zone":
+                errors.append(f"XML root element must be 'zone', got {root.tag!r}")
+        except ET.ParseError as exc:
+            errors.append(f"Malformed XML: {exc}")
         return ValidationResult(valid=len(errors) == 0, errors=errors)
 
     @staticmethod

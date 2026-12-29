@@ -123,8 +123,12 @@ class ConfigGenerator:
         """Back up an existing file before replacement.  Returns backup path."""
         if not file_path.is_file():
             return None
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
         backup_path = file_path.with_suffix(f"{file_path.suffix}.sentinel-backup-{timestamp}")
+        counter = 1
+        while backup_path.exists():
+            backup_path = file_path.with_suffix(f"{file_path.suffix}.sentinel-backup-{timestamp}-{counter}")
+            counter += 1
         try:
             shutil.copy2(file_path, backup_path)
             log.info("Backed up %s to %s", file_path, backup_path)
@@ -148,6 +152,30 @@ class ConfigGenerator:
             log.exception("Failed to apply configuration to %s: %s", file_path, exc)
             raise
         return backup_path
+
+    def rollback(self, backup_path: Path, target_path: Path) -> Path:
+        """Restore a SENTINEL backup over ``target_path`` non-destructively.
+
+        Both paths must be files in the same directory, and the backup name must
+        carry the ``.sentinel-backup-`` marker so arbitrary unrelated files
+        cannot be used as rollback sources.  The current target content is
+        backed up before being replaced.
+        """
+        backup_path = Path(backup_path)
+        target_path = Path(target_path)
+        if not backup_path.is_file():
+            raise FileNotFoundError(f"Backup not found: {backup_path}")
+        if ".sentinel-backup-" not in backup_path.name:
+            raise ValueError("Selected file is not a SENTINEL backup (.sentinel-backup-*)")
+        if backup_path.resolve().parent != target_path.resolve().parent:
+            raise ValueError("Backup and target must be in the same directory")
+        if backup_path.resolve() == target_path.resolve():
+            raise ValueError("Backup and target cannot be the same file")
+        # Preserve current state before restoring.
+        self.backup(target_path)
+        shutil.copy2(backup_path, target_path)
+        log.info("Rolled back %s from %s", target_path, backup_path)
+        return target_path
 
     def compute_hash(self, content: str) -> str:
         """Compute SHA-256 digest of configuration content."""
