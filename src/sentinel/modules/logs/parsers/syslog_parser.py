@@ -16,7 +16,7 @@ from typing import Optional
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import parse_timestamp
+from sentinel.modules.logs.parsers import extract_ips, parse_timestamp
 
 # RFC 5424: <pri>VERSION ISOTIMESTAMP HOSTNAME APP-NAME PROCID MSGID [SD] MSG
 _RFC5424_RE = re.compile(
@@ -25,11 +25,26 @@ _RFC5424_RE = re.compile(
     r"(?P<procid>\S+)\s+(?P<msgid>\S+)\s+(?P<rest>.*)$"
 )
 
-# RFC 3164: <pri>Mmm dd hh:mm:ss HOSTNAME TAG[pid]: message
+# Files on disk (/var/log/auth.log) have no <pri> prefix; only network syslog does.
+# RFC 3164: [<pri>]Mmm dd hh:mm:ss HOSTNAME TAG[pid]: message
 _RFC3164_RE = re.compile(
-    r"^<(?P<pri>\d+)>(?P<month>\w{3})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
+    r"^(?:<(?P<pri>\d+)>)?(?P<month>\w{3})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
     r"(?P<hostname>\S+)\s+(?P<tag>\S+?)(?:\[(?P<pid>\d+)\])?:\s*(?P<message>.*)$"
 )
+
+
+_USER_RE = re.compile(r"\b(?:for (?:invalid user )?|user[= ])(?P<user>[\w.@$-]+)")
+
+
+def _message_fields(message: str) -> dict:
+    """Return the IP addresses and user name mentioned in a syslog message."""
+    ips = extract_ips(message)
+    user = _USER_RE.search(message or "")
+    return {
+        "source_ip": ips[0] if ips else None,
+        "destination_ip": ips[1] if len(ips) > 1 else None,
+        "username": user.group("user") if user else None,
+    }
 
 
 class SyslogParser(BaseParser):
@@ -135,6 +150,7 @@ class SyslogParser(BaseParser):
                 source=data["appname"] if data["appname"] != "-" else None,
                 event_id=data["msgid"] if data["msgid"] != "-" else None,
                 message=message if message else None,
+                **_message_fields(message),
                 raw_event=data,
                 source_file=str(file_path),
                 parser_name=self.name,
@@ -160,6 +176,7 @@ class SyslogParser(BaseParser):
                 hostname=data["hostname"] if data["hostname"] != "-" else None,
                 source=data["tag"],
                 message=data["message"] if data["message"] else None,
+                **_message_fields(data["message"]),
                 raw_event=data,
                 source_file=str(file_path),
                 parser_name=self.name,

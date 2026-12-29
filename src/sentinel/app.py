@@ -41,6 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     _parser = _build_parser()
     _known, qt_args = _parser.parse_known_args(args_in)
 
+    if sys.platform == "win32":
+        # Without its own ID the taskbar shows Python's icon and name.
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SENTINEL.Desktop")
+
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from sentinel.core.config import ConfigService
@@ -55,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("SENTINEL")
     app.setApplicationVersion(__version__)
     app.setOrganizationName("SENTINEL Project")
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "gui" / "assets" / "sentinel.ico")))
 
     # 2. Structured logging (console + rotating file).
     setup_logging(level=logging.INFO)

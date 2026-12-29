@@ -6,20 +6,55 @@ extraction.  Never assumes a particular package manager or install path.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
 
+_custom_paths: dict[str, str] = {}
+
+
+def set_custom_paths(paths: dict[str, str]) -> None:
+    """Use these files instead of searching PATH, keyed by executable name."""
+    _custom_paths.clear()
+    _custom_paths.update({name: path for name, path in paths.items() if path})
+
+
 def find_executable(name: str) -> Optional[str]:
     """Return the full path to an installed executable, or None.
+
+    A path chosen by the user wins.  If that file is missing the tool counts as
+    not installed, rather than quietly running a different copy.
 
     Uses :func:`shutil.which` which respects the platform's PATH and
     executable extensions (e.g. ``.exe`` on Windows).
     """
-    path = shutil.which(name)
-    return path
+    return shutil.which(_custom_paths.get(name, name))
+
+
+def is_batch_wrapper(path: str) -> bool:
+    """Return True for Windows ``.bat``/``.cmd`` files.
+
+    Windows runs these through ``cmd.exe``, which re-parses arguments, so
+    passing user input to them would break the "no shell interpolation" rule.
+    """
+    return os.name == "nt" and Path(path).suffix.lower() in {".bat", ".cmd"}
+
+
+def resolve_command(argv: list[str]) -> list[str]:
+    """Return ``argv`` with its executable replaced by the detected full path.
+
+    Launching the same file that was detected avoids Windows' own lookup, which
+    also searches the application's directory.
+    """
+    path = find_executable(argv[0])
+    if path is None:
+        raise FileNotFoundError(argv[0])
+    if is_batch_wrapper(path):
+        raise PermissionError(f"{path} is a batch wrapper; its arguments would pass through cmd.exe")
+    return [path, *argv[1:]]
 
 
 def get_tool_version(argv: list[str], timeout: float = 2.0) -> Optional[str]:
@@ -33,7 +68,10 @@ def get_tool_version(argv: list[str], timeout: float = 2.0) -> Optional[str]:
         result = subprocess.run(
             argv,
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         output = (result.stdout or "").strip()

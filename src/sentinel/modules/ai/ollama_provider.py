@@ -45,6 +45,7 @@ class OllamaProvider(AIProvider):
                 model="",
                 consent_required=True,
                 local_only=True,
+                timeout=300.0,  # local models can be slow
             )
         )
         self._base_url = (self.config.base_url if self.config else None) or "http://localhost:11434"
@@ -136,6 +137,7 @@ class OllamaProvider(AIProvider):
                 {"role": "user", "content": user_content},
             ],
             "stream": False,
+            "options": {"num_ctx": 8192},  # the default is too short for evidence
         }
         try:
             data = post_json(

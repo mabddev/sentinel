@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from sentinel.modules.adapters import executables
 from sentinel.modules.adapters.base import AdapterField, AdapterStatus
 from sentinel.modules.adapters.binwalk_adapter import BinwalkAdapter
 from sentinel.modules.adapters.clamscan_adapter import ClamscanAdapter
@@ -28,16 +29,21 @@ from sentinel.modules.adapters.yara_adapter import YaraAdapter
 from sentinel.modules.adapters.zeek_adapter import ZeekAdapter
 
 
-def _make_script(tmp_path: Path, name: str, body: str) -> Path:
+def _with_fake_tool(monkeypatch, tmp_path: Path, name: str, body: str) -> Path:
+    """Install a fake CLI tool, written in Python, that adapters will launch."""
     script = tmp_path / name
-    script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    script.write_text(f"#!{sys.executable}\nimport sys\n{body}\n", encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
-
-
-def _with_fake_tool(monkeypatch, tmp_path: Path, name: str, body: str):
-    script = _make_script(tmp_path, name, body)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), os.environ.get("PATH", "")]))
+    if os.name == "nt":
+        # Windows cannot execute shebang scripts, so start the interpreter instead.
+        find, resolve = executables.find_executable, executables.resolve_command
+        monkeypatch.setattr(executables, "find_executable", lambda n: str(script) if n == name else find(n))
+        monkeypatch.setattr(
+            executables,
+            "resolve_command",
+            lambda argv: [sys.executable, str(script), *argv[1:]] if argv[0] == name else resolve(argv),
+        )
     return script
 
 
@@ -49,7 +55,8 @@ def test_default_registry_contains_expanded_toolset():
     expected = {
         "hashcat", "nmap", "tshark", "john", "yara", "zeek", "clamscan",
         "exiftool", "strings", "tcpdump", "journalctl", "binwalk", "openssl",
-        "file", "sha256sum",
+        "file", "sha256sum", "capinfos", "gitleaks", "gpg", "mmls", "readelf",
+        "ssdeep", "ssh-keygen", "suricata", "vol", "wevtutil",
     }
     assert expected.issubset(names)
 
@@ -122,7 +129,7 @@ def test_yara_option_injection_rejected(tmp_path):
 
 
 def test_yara_run_with_fake_executable(monkeypatch, tmp_path):
-    _with_fake_tool(monkeypatch, tmp_path, "yara", 'echo "FakeMatch $2"')
+    _with_fake_tool(monkeypatch, tmp_path, "yara", 'print("FakeMatch", sys.argv[2])')
     rules = tmp_path / "r.yar"
     rules.write_text("rule FakeMatch { condition: true }", encoding="utf-8")
     result = YaraAdapter().run({"rules_file": str(rules), "target": str(rules)})
@@ -142,9 +149,9 @@ def test_zeek_parses_notice_and_conn_logs(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "zeek",
-        'if [ "$1" = "-v" ]; then echo "zeek 6.0"; exit 0; fi\n'
-        'printf "#fields\\tnote\\tmsg\\tsrc\\tdst\\nScan::Port_Scan\\tport scan\\t192.0.2.1\\t198.51.100.2\\n" > notice.log\n'
-        'printf "#fields\\tid.orig_h\\tid.resp_h\\tid.resp_p\\tproto\\tservice\\n192.0.2.1\\t198.51.100.2\\t443\\ttcp\\tssl\\n" > conn.log\n',
+        'if sys.argv[1] == "-v": print("zeek 6.0"); sys.exit()\n'
+        'open("notice.log", "w").write("#fields\\tnote\\tmsg\\tsrc\\tdst\\nScan::Port_Scan\\tport scan\\t192.0.2.1\\t198.51.100.2\\n")\n'
+        'open("conn.log", "w").write("#fields\\tid.orig_h\\tid.resp_h\\tid.resp_p\\tproto\\tservice\\n192.0.2.1\\t198.51.100.2\\t443\\ttcp\\tssl\\n")\n',
     )
     adapter = ZeekAdapter()
     assert adapter.validate_config({"capture_file": str(pcap), "output_dir": str(out_dir)}) == []
@@ -183,10 +190,10 @@ def test_john_redacts_recovered_secrets(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "john",
-        'echo "Loaded 1 password hash with 1 salt"\n'
-        'echo "user:supersecret"\n'
-        'echo "1g 0:00:00:00 DONE"\n'
-        'echo "1 password hash cracked, 0 left"\n',
+        'print("Loaded 1 password hash with 1 salt")\n'
+        'print("user:supersecret")\n'
+        'print("1g 0:00:00:00 DONE")\n'
+        'print("1 password hash cracked, 0 left")\n',
     )
     result = JohnAdapter().run(
         {"hash_file": str(hashes), "wordlist": str(words), "authorized": True}
@@ -205,8 +212,8 @@ def test_clamscan_parses_found_and_errors(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "clamscan",
-        'echo "/tmp/eicar.txt: Eicar-Test-Signature FOUND"\n'
-        'echo "/tmp/locked.txt: Permission denied ERROR"\n',
+        'print("/tmp/eicar.txt: Eicar-Test-Signature FOUND")\n'
+        'print("/tmp/locked.txt: Permission denied ERROR")\n',
     )
     target = tmp_path / "file.txt"
     target.write_text("data")
@@ -226,7 +233,7 @@ def test_exiftool_parses_json(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "exiftool",
-        'printf \'[{"SourceFile": "/tmp/photo.jpg", "Make": "Acme", "PreviewImage": "HUGE"}]\'\n',
+        'import json; print(json.dumps([{"SourceFile": "/tmp/photo.jpg", "Make": "Acme", "PreviewImage": "HUGE"}]))',
     )
     target = tmp_path / "photo.jpg"
     target.write_bytes(b"jpeg")
@@ -246,7 +253,7 @@ def test_exiftool_handles_bad_json():
 # Strings
 # ------------------------------------------------------------------ #
 def test_strings_bounds_output(monkeypatch, tmp_path):
-    _with_fake_tool(monkeypatch, tmp_path, "strings", 'i=0; while [ $i -lt 50 ]; do echo "line_$i"; i=$((i+1)); done')
+    _with_fake_tool(monkeypatch, tmp_path, "strings", 'for i in range(50): print(f"line_{i}")')
     target = tmp_path / "blob.bin"
     target.write_bytes(b"data")
     adapter = StringsAdapter()
@@ -266,7 +273,7 @@ def test_tcpdump_parses_packets(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "tcpdump",
-        'echo "12:00:00.000000 IP 192.0.2.1.443 > 198.51.100.5.54321: Flags [S], seq 1"',
+        'print("12:00:00.000000 IP 192.0.2.1.443 > 198.51.100.5.54321: Flags [S], seq 1")',
     )
     pcap = tmp_path / "cap.pcap"
     pcap.write_bytes(b"pcap")
@@ -350,7 +357,7 @@ def test_hashsum_adapter_real(tmp_path):
 # Cancellation & timeout
 # ------------------------------------------------------------------ #
 def test_adapter_cancellation(monkeypatch, tmp_path):
-    _with_fake_tool(monkeypatch, tmp_path, "strings", "sleep 10")
+    _with_fake_tool(monkeypatch, tmp_path, "strings", "import time; time.sleep(10)")
     target = tmp_path / "x.bin"
     target.write_bytes(b"data")
     result = StringsAdapter().run({"target": str(target)}, cancel=lambda: True)
@@ -365,18 +372,15 @@ def test_tool_center_dynamic_form(qapp):
 
     panel = ToolCenterPanel()
     try:
-        assert panel.adapter_combo.count() >= 15
+        assert panel.tools_table.rowCount() >= 25
         # Switch to an adapter with authorization + multiple fields.
-        idx = panel.adapter_combo.findData("nmap")
-        assert idx >= 0
-        panel.adapter_combo.setCurrentIndex(idx)
+        assert panel.select_tool("nmap")
         assert "nmap" in panel.cmd_preview.text()
         assert panel.auth_cb.isHidden() is False
         assert "target" in panel._field_widgets
 
         # Switch to a read-only adapter; auth checkbox must be hidden.
-        idx = panel.adapter_combo.findData("sha256sum")
-        panel.adapter_combo.setCurrentIndex(idx)
+        assert panel.select_tool("sha256sum")
         assert panel.auth_cb.isHidden() is True
         assert "algorithm" in panel._field_widgets
         assert panel.cmd_preview.text().startswith("sha256sum")

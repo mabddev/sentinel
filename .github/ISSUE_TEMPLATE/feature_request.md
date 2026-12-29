@@ -11,8 +11,5 @@ Describe the investigation, analysis, or configuration workflow this would impro
 ## Proposed solution
 Describe how it should behave, including any offline-first or safety considerations.
 
-## Spec alignment
-Does this relate to an item in `SENTINEL_PROJECT_SPECIFICATION.md` or `docs/IMPLEMENTATION_STATUS.md`?
-
 ## Additional context
 Screenshots, sample formats (redacted/synthetic), or references.

@@ -7,6 +7,7 @@ VirusTotal enrichment is manual, consent-gated, cached, and rate-limited.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -29,10 +31,14 @@ from PySide6.QtWidgets import (
 
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
-from sentinel.gui.widgets import NoticeBanner, PageHeader
+from sentinel.core.session_keys import set_key
+from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table, severity_item
 from sentinel.modules.intelligence import IntelligenceService, VirusTotalAdapter
+from sentinel.modules.intelligence.virustotal import EnrichmentResult, hash_file
 
 log = get_logger(__name__)
+
+_DATE_FIELDS = {"last_analysis_date", "created", "first_submitted"}
 
 
 class ThreatIntelPanel(QWidget):
@@ -49,6 +55,9 @@ class ThreatIntelPanel(QWidget):
         self._vt_job_id: Optional[str] = None
         self._job_manager.job_completed.connect(self._on_vt_completed)
         self._job_manager.job_failed.connect(self._on_vt_failed)
+        self._job_manager.job_cancelled.connect(self._on_vt_cancelled)
+        self._vt_results: list[EnrichmentResult] = []
+        self._hash_job_id: Optional[str] = None
         self._setup_ui()
         self.refresh()
 
@@ -104,28 +113,56 @@ class ThreatIntelPanel(QWidget):
         vt_layout.setSpacing(8)
         vt_layout.addWidget(
             NoticeBanner(
-                "Sending an indicator to VirusTotal discloses that single IOC to a third party. "
-                "Requires SENTINEL_VT_KEY in your environment and explicit consent; responses are cached locally.",
+                "A lookup tells VirusTotal which addresses, domains, links, or file hashes you are checking. "
+                "Files are never uploaded: only their SHA-256 is sent.",
                 kind="warn",
             )
         )
+        key_row = QHBoxLayout()
+        self.vt_key_edit = QLineEdit()
+        self.vt_key_edit.setEchoMode(QLineEdit.Password)
+        self.vt_key_btn = QPushButton("Use key")
+        self.vt_key_btn.clicked.connect(self._use_vt_key)
+        self.vt_key_edit.returnPressed.connect(self._use_vt_key)
+        key_row.addWidget(QLabel("API key:"))
+        key_row.addWidget(self.vt_key_edit, stretch=1)
+        key_row.addWidget(self.vt_key_btn)
+        vt_layout.addLayout(key_row)
+
         vt_form = QHBoxLayout()
         self.vt_indicator_edit = QLineEdit()
-        self.vt_indicator_edit.setPlaceholderText("Single IP, domain, or file hash to look up")
-        self.vt_consent_cb = QCheckBox("I consent to send this indicator to VirusTotal")
-        self.vt_lookup_btn = QPushButton("Look up (consent required)")
+        self.vt_indicator_edit.setPlaceholderText("IP, domain, URL, or file hash; separate several with spaces")
+        self.vt_indicator_edit.returnPressed.connect(self._start_vt_lookup)
+        self.vt_file_btn = QPushButton("Hash a file…")
+        self.vt_file_btn.setToolTip("Calculates the file's SHA-256 here and fills it in.")
+        self.vt_file_btn.clicked.connect(self._hash_file_dialog)
+        self.vt_lookup_btn = QPushButton("Look up")
+        self.vt_lookup_btn.setObjectName("primaryButton")
         self.vt_lookup_btn.clicked.connect(self._start_vt_lookup)
-        vt_form.addWidget(self.vt_indicator_edit, stretch=2)
-        vt_form.addWidget(self.vt_consent_cb, stretch=2)
-        vt_form.addWidget(self.vt_lookup_btn)
+        self.vt_cancel_btn = QPushButton("Stop")
+        self.vt_cancel_btn.setEnabled(False)
+        self.vt_cancel_btn.clicked.connect(self._cancel_vt)
+        for widget in (self.vt_indicator_edit, self.vt_file_btn, self.vt_lookup_btn, self.vt_cancel_btn):
+            vt_form.addWidget(widget, stretch=int(widget is self.vt_indicator_edit))
         vt_layout.addLayout(vt_form)
+        self.vt_consent_cb = QCheckBox("I consent to sending these indicators to VirusTotal")
+        vt_layout.addWidget(self.vt_consent_cb)
 
         self.vt_status = QLabel("No external lookup requested.")
         self.vt_status.setObjectName("pageSubtitle")
+        self.vt_status.setWordWrap(True)
         vt_layout.addWidget(self.vt_status)
-        self.vt_table = self._make_table(["Result", "Malicious", "Suspicious", "Harmless", "Undetected", "Cached"])
-        vt_layout.addWidget(self.vt_table, stretch=1)
-        self.tabs.addTab(vt_tab, "VirusTotal (opt-in)")
+        self.vt_table = make_table(
+            ["Indicator", "Verdict", "Malicious", "Suspicious", "Harmless", "Undetected", "Source"], stretch=0
+        )
+        self.vt_table.itemSelectionChanged.connect(self._show_vt_detail)
+        self.vt_detail = QPlainTextEdit()
+        self.vt_detail.setReadOnly(True)
+        self.vt_detail.setPlaceholderText("Select a result to see which engines flagged it and other details.")
+        self._show_key_state()
+        vt_layout.addWidget(self.vt_table, stretch=3)
+        vt_layout.addWidget(self.vt_detail, stretch=2)
+        self.tabs.addTab(vt_tab, "VirusTotal")
 
         root.addWidget(self.tabs, stretch=1)
 
@@ -189,49 +226,126 @@ class ThreatIntelPanel(QWidget):
         self.data_changed.emit()
         return summary.ioc_matches
 
+    @property
+    def current_task(self) -> str:
+        """Describe the background work in progress, if any."""
+        return "looking up indicators on VirusTotal" if self._vt_job_id else ""
+
+    def prepare_lookup(self, indicator: str) -> None:
+        """Fill in an indicator from another page.  Nothing is sent yet."""
+        self.vt_indicator_edit.setText(indicator)
+        self.vt_consent_cb.setChecked(False)
+        self.vt_status.setText("Tick the consent box, then choose Look up.")
+        self.tabs.setCurrentWidget(self.vt_table.parentWidget())
+
+    def _use_vt_key(self) -> None:
+        set_key(self._vt.api_key_env, self.vt_key_edit.text())
+        self.vt_key_edit.clear()
+        self._show_key_state()
+
+    def _show_key_state(self) -> None:
+        self.vt_key_edit.setPlaceholderText(
+            "A key is set. Paste another to replace it."
+            if self._vt.is_available()
+            else f"Paste your key (forgotten when the app closes) or set {self._vt.api_key_env}"
+        )
+
+    def _hash_file_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a file to hash")
+        if path:
+            self.vt_status.setText("Calculating the file's SHA-256…")
+            self._hash_job_id = self._job_manager.submit(hash_file, Path(path))
+
     def _start_vt_lookup(self) -> None:
-        indicator = self.vt_indicator_edit.text().strip()
-        if not indicator:
-            self.vt_status.setText("Enter a single IP, domain, or file hash first.")
+        indicators = self.vt_indicator_edit.text().split()
+        if self._vt_job_id is not None:
+            return
+        if not indicators:
+            self.vt_status.setText("Enter an IP, domain, URL, or file hash first.")
             return
         if not self.vt_consent_cb.isChecked():
             self.vt_status.setText("Consent required: no indicator was sent.")
             return
         if not self._vt.is_available():
-            self.vt_status.setText(f"Set {self._vt.api_key_env} in your environment before requesting enrichment.")
+            self.vt_status.setText(f"Paste an API key above, or set {self._vt.api_key_env}.")
             return
-        self.vt_lookup_btn.setEnabled(False)
-        self.vt_status.setText("Requesting VirusTotal enrichment in background…")
-        self._vt_job_id = self._job_manager.submit(self._vt.lookup, indicator, consent=True)
+        self._set_vt_busy(True)
+        pace = " The free service allows 4 lookups a minute, so this can take a while." if len(indicators) > 1 else ""
+        self.vt_status.setText(f"Looking up {len(indicators)} indicator(s)…{pace}")
+        self._vt_job_id = self._job_manager.submit(self._vt.lookup_many, indicators, consent=True)
+
+    def _set_vt_busy(self, busy: bool) -> None:
+        self.vt_lookup_btn.setEnabled(not busy)
+        self.vt_cancel_btn.setEnabled(busy)
+
+    def _cancel_vt(self) -> None:
+        if self._vt_job_id:
+            self._job_manager.cancel(self._vt_job_id)
 
     def _on_vt_completed(self, job_id: str, result) -> None:
+        if job_id == self._hash_job_id:
+            self._hash_job_id = None
+            self.vt_indicator_edit.setText(result)
+            self.vt_status.setText("File hashed. Tick the consent box, then choose Look up.")
+            return
         if job_id != self._vt_job_id:
             return
         self._vt_job_id = None
-        self.vt_lookup_btn.setEnabled(True)
-        if result.error:
-            self.vt_status.setText(f"Lookup failed: {result.error}")
+        self._set_vt_busy(False)
+        self._vt_results = result
+        errors = [f"{r.indicator}: {r.error}" for r in result if r.error]
+        self.vt_status.setText(f"{len(result) - len(errors)} result(s). " + " ".join(errors[:3]))
+        self.vt_table.setRowCount(len(result))
+        for row, item in enumerate(result):
+            counts = [str(item.data.get(k, "")) for k in ("malicious", "suspicious", "harmless", "undetected")]
+            source = {"cached": "Saved copy", "ok": "VirusTotal"}.get(item.status, "-")
+            self.vt_table.setItem(row, 0, QTableWidgetItem(item.indicator))
+            verdict = severity_item({"Malicious": "critical", "Suspicious": "medium"}.get(item.verdict, "info"))
+            verdict.setText(item.verdict)
+            self.vt_table.setItem(row, 1, verdict)
+            for column, text in enumerate([*counts, source], start=2):
+                self.vt_table.setItem(row, column, QTableWidgetItem(text))
+        if result:
+            self.vt_table.selectRow(0)
+            self._show_vt_detail()
+
+    def _show_vt_detail(self) -> None:
+        rows = {index.row() for index in self.vt_table.selectedIndexes()}
+        if not rows or min(rows) >= len(self._vt_results):
+            self.vt_detail.clear()
             return
-        d = result.data
-        self.vt_status.setText(f"{result.status.capitalize()} result for {result.indicator}")
-        self._fill_table(
-            self.vt_table,
-            [[
-                result.indicator,
-                str(d.get("malicious", "")),
-                str(d.get("suspicious", "")),
-                str(d.get("harmless", "")),
-                str(d.get("undetected", "")),
-                "Yes" if result.cached else "No",
-            ]],
-        )
+        result = self._vt_results[min(rows)]
+        lines = [f"{result.indicator}: {result.verdict}", ""]
+        if result.error:
+            lines.append(result.error)
+        elif result.status == "not_found":
+            lines.append("VirusTotal has no report. That is not proof that it is safe.")
+        for key, value in result.data.items():
+            label = key.replace("_", " ").capitalize()
+            if key == "detected_by":
+                lines += ["", "Detected by:", *(f"  {engine}: {found}" for engine, found in value.items())]
+            elif key in _DATE_FIELDS and isinstance(value, (int, float)):
+                lines.append(f"{label}: {datetime.fromtimestamp(value, tz=timezone.utc):%Y-%m-%d %H:%M} UTC")
+            elif isinstance(value, list):
+                lines.append(f"{label}: {', '.join(map(str, value))}")
+            elif value is not None:
+                lines.append(f"{label}: {value}")
+        self.vt_detail.setPlainText("\n".join(lines))
 
     def _on_vt_failed(self, job_id: str, error: str) -> None:
-        if job_id != self._vt_job_id:
-            return
-        self._vt_job_id = None
-        self.vt_lookup_btn.setEnabled(True)
-        self.vt_status.setText(f"Lookup failed: {error}")
+        if job_id == self._hash_job_id:
+            self._hash_job_id = None
+            self.vt_status.setText(f"Could not read the file: {error}")
+        elif job_id == self._vt_job_id:
+            self._vt_job_id = None
+            self._set_vt_busy(False)
+            self.vt_status.setText(f"Lookup failed: {error}")
+
+    def _on_vt_cancelled(self, job_id: str) -> None:
+        if job_id == self._vt_job_id:
+            self._vt_job_id = None
+            self._set_vt_busy(False)
+            self.vt_status.setText("Stopped. Finished lookups are saved and will load at once next time.")
 
     def refresh(self) -> None:
         if not self._db_path.exists():

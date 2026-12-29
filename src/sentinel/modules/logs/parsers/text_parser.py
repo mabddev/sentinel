@@ -12,7 +12,7 @@ from typing import Optional
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import extract_ips, parse_timestamp
+from sentinel.modules.logs.parsers import extract_ips, find_timestamp
 
 
 class TextParser(BaseParser):
@@ -39,7 +39,7 @@ class TextParser(BaseParser):
                     if not stripped.strip():
                         continue
                     ips = extract_ips(stripped)
-                    ts = parse_timestamp(stripped[:64])  # timestamp often at line start
+                    ts = find_timestamp(stripped)
                     events.append(
                         NormalizedEvent(
                             timestamp=ts,

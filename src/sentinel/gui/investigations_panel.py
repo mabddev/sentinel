@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
-from sentinel.gui.widgets import NoticeBanner, PageHeader
+from sentinel.gui.widgets import NoticeBanner, PageHeader, severity_item
 from sentinel.models.event import NormalizedEvent
 from sentinel.models.finding import Finding
 from sentinel.modules.correlation.engine import CorrelationEngine
@@ -243,7 +243,7 @@ class InvestigationsPanel(QWidget):
         for i, f in enumerate(self._findings):
             vals = [f.severity, f.confidence, f.category, f.title, f.source_file or "", f.status, f.timestamp or ""]
             for c, v in enumerate(vals):
-                self.findings_table.setItem(i, c, QTableWidgetItem(v))
+                self.findings_table.setItem(i, c, severity_item(v) if c == 0 else QTableWidgetItem(v))
         self._rebuild_timeline()
 
     def _add_manual_finding(self) -> None:

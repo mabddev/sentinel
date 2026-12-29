@@ -25,12 +25,15 @@ from PySide6.QtWidgets import (
 )
 
 from sentinel import __version__
+from sentinel.core.config import AppSettings
 from sentinel.core.database import default_db_path
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.gui.ai_panel import AIAssistantPanel
+from sentinel.gui.ai_workspace import AIWorkspace
 from sentinel.gui.config_builder_panel import ConfigBuilderPanel
 from sentinel.gui.dashboard import Dashboard
+from sentinel.gui.detections_panel import DetectionsPanel
 from sentinel.gui.hash_panel import HashPanel
 from sentinel.gui.investigations_panel import InvestigationsPanel
 from sentinel.gui.logs.log_viewer import LogViewer
@@ -39,12 +42,15 @@ from sentinel.gui.settings import SettingsPanel
 from sentinel.gui.theme import apply_theme
 from sentinel.gui.threat_intel_panel import ThreatIntelPanel
 from sentinel.gui.tool_center_panel import ToolCenterPanel
+from sentinel.modules.adapters.registry import configure_custom_paths, scan_tools, set_cached_registry
+from sentinel.modules.detection import DetectionService
 
 log = get_logger(__name__)
 
 # Navigation entries: (display name, object key used to identify the page)
 NAV_ITEMS = [
     ("Dashboard", "dashboard"),
+    ("Detections", "detections"),
     ("Investigations", "investigations"),
     ("Log Analyzer", "logs"),
     ("Network Forensics", "network"),
@@ -145,20 +151,33 @@ class MainWindow(QMainWindow):
 
         db_path = self._effective_db_path()
         self._pages: dict[str, QWidget] = {}
+        self.last_page = "dashboard"  # what the user looked at before the assistant
+
+        settings = self._config.settings if self._config else AppSettings()
+        configure_custom_paths(settings.tool_options)
+        if settings.custom_tools or any(o.get("path") for o in settings.tool_options.values()):
+            set_cached_registry(scan_tools(settings.custom_tools))
+        self.detection = DetectionService(
+            db_path, sensitivity=settings.detection_sensitivity, automatic=settings.auto_detect
+        )
 
         # Real implemented panels for every navigation item
         self.dashboard = Dashboard(db_path)
+        self.detections_panel = DetectionsPanel(self.detection, job_manager=self.job_manager)
         self.investigations_panel = InvestigationsPanel(db_path)
-        self.log_viewer = LogViewer(db_path, job_manager=self.job_manager)
-        self.network_panel = NetworkPanel(db_path, job_manager=self.job_manager)
+        self.log_viewer = LogViewer(db_path, job_manager=self.job_manager, detection=self.detection)
+        self.network_panel = NetworkPanel(db_path, job_manager=self.job_manager, detection=self.detection)
         self.hash_panel = HashPanel(job_manager=self.job_manager)
         self.threat_intel_panel = ThreatIntelPanel(db_path, job_manager=self.job_manager)
         self.config_builder_panel = ConfigBuilderPanel()
-        self.tool_center_panel = ToolCenterPanel(job_manager=self.job_manager)
-        self.ai_panel = AIAssistantPanel(job_manager=self.job_manager)
+        self.tool_center_panel = ToolCenterPanel(job_manager=self.job_manager, config=self._config, db_path=db_path)
+        self.ai_panel = AIAssistantPanel(
+            job_manager=self.job_manager, config=self._config, workspace=AIWorkspace(self)
+        )
         self.settings_panel = SettingsPanel(self._config)
 
         self._add_page("dashboard", self.dashboard)
+        self._add_page("detections", self.detections_panel)
         self._add_page("investigations", self.investigations_panel)
         self._add_page("logs", self.log_viewer)
         self._add_page("network", self.network_panel)
@@ -174,6 +193,13 @@ class MainWindow(QMainWindow):
         self.log_viewer.data_changed.connect(self._on_data_changed)
         self.network_panel.data_changed.connect(self._on_data_changed)
         self.threat_intel_panel.data_changed.connect(self._on_data_changed)
+        self.tool_center_panel.data_changed.connect(self._on_data_changed)
+        self.tool_center_panel.tools_changed.connect(self.dashboard.refresh)
+        self.detections_panel.data_changed.connect(self._on_findings_reviewed)
+        self.detections_panel.evidence_changed.connect(self._on_evidence_changed)
+        self.detections_panel.capture_requested.connect(self.network_panel.parse_capture)
+        self.detections_panel.lookup_requested.connect(self.open_lookup)
+        self.detections_panel.explain_requested.connect(self._open_explanation)
         self.settings_panel.settings_changed.connect(self._on_settings_changed)
 
         # Status bar
@@ -192,13 +218,46 @@ class MainWindow(QMainWindow):
         self._pages[key] = widget
         self.stack.addWidget(widget)
 
+    def pages(self) -> dict[str, str]:
+        """Return page keys and their names."""
+        return {key: label for label, key in NAV_ITEMS}
+
+    def page(self, key: str) -> QWidget:
+        return self._pages[key]
+
+    def show_page(self, key: str) -> None:
+        self.sidebar.set_current_key(key)
+
     def _on_data_changed(self) -> None:
+        self.detections_panel.refresh()
+        self._on_findings_reviewed()
+
+    def _on_findings_reviewed(self) -> None:
         self.dashboard.refresh()
         self.investigations_panel.refresh()
+
+    def _on_evidence_changed(self) -> None:
+        self.log_viewer.refresh(show_errors=False)
+        self.network_panel.refresh()
+        self._on_findings_reviewed()
+
+    def open_lookup(self, indicator: str) -> None:
+        """Fill in a VirusTotal lookup for the user to send."""
+        self.threat_intel_panel.prepare_lookup(indicator)
+        self.sidebar.set_current_key("intelligence")
+
+    def _open_explanation(self, prompt: str, reference: str) -> None:
+        self.ai_panel.prepare_prompt(prompt, reference)
+        self.sidebar.set_current_key("ai")
 
     def _on_settings_changed(self) -> None:
         apply_theme(self._config.settings.theme)
         db_path = self._effective_db_path()
+        self.detection.db_path = db_path
+        self.detection.sensitivity = self._config.settings.detection_sensitivity
+        self.detection.automatic = self._config.settings.auto_detect
+        self.detections_panel.refresh()
+        self.tool_center_panel.set_db_path(db_path)
         self.dashboard.set_db_path(db_path)
         self.log_viewer.set_db_path(db_path)
         self.network_panel.set_db_path(db_path)
@@ -211,6 +270,8 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         key = item.data(Qt.UserRole)
+        if key != "ai":
+            self.last_page = key
         widget = self._pages.get(key)
         if widget is not None:
             self.stack.setCurrentWidget(widget)

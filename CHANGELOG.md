@@ -2,9 +2,19 @@
 
 All notable changes to SENTINEL are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - Unreleased
 
 ### Added
+- **Detections page** with 26 rules for logs and captures, mapped to MITRE ATT&CK. Evidence is scanned as soon as it is opened. Includes review status, filters, CSV export, adjustable sensitivity, and demo evidence.
+- **AI assistant that can see SENTINEL**: it reads findings, imported logs, captures, tool results, and running tasks to answer, and can open pages, findings, and (after you approve) files. It can fill in a tool or lookup but not start it.
+- AI providers: Google Gemini, Anthropic Claude, Groq, Mistral, DeepSeek, OpenRouter, and LM Studio, with a model list and saved settings.
+- VirusTotal: links, several indicators at once, file hashing without uploading, engine results, and in-app key entry.
+- Tool Center: search, filters, favorites, presets, time limits, extra arguments, custom program paths, your own tools, run history, export, and saving results as findings.
+- Network: IPv6, VLAN, web requests, TLS server names, and cleartext login detection.
+- Windows: SENTINEL appears in the Start menu, with its own icon and no console window.
+- Readable HTML reports with a severity summary and an ATT&CK table.
+- Ten read-only CLI adapters (**25 in total**): `capinfos`, `suricata` (offline PCAP replay), `gitleaks` (redacted), `ssdeep`, `readelf` (ELF hardening), `mmls`, `vol` (Volatility 3, `--offline`, listing plugins only), `ssh-keygen -l`, `gpg --verify`, and `wevtutil` (Windows Event Log queries).
+- Adapters can declare an `install_hint`, extra `success_exit_codes`, and `directory` form fields, which open a folder picker.
 - Configuration Builder rollback button and `ConfigGenerator.rollback()` (same-directory/marker checks, collision-safe backups, safety backup before restore); strict validators for ports, zones, PowerShell display names, and CIDRs; XML-safe firewalld generation with well-formedness validation.
 - Dedicated offline `IntelligenceService` (`src/sentinel/modules/intelligence/`) decoupling Tor/IOC imports and matching from the GUI; SQLite schema v4 persists Tor relay sightings in `tor_matches` with relay/snapshot references.
 - Optional, strictly opt-in `VirusTotalAdapter` with explicit consent, `SENTINEL_VT_KEY` env var, single-indicator transmission, local SQLite cache (`vt_cache`), rate limiting, and background off-GUI-thread lookup.
@@ -25,9 +35,21 @@ All notable changes to SENTINEL are documented in this file.
   - **Settings** with live `system`/`light`/`dark` theme switching, log level reconfiguration, and database path picker.
 - Centralized calm slate Light/Dark/System QSS theme (`src/sentinel/gui/theme.py`) and shared widgets (`src/sentinel/gui/widgets.py`).
 - Cross-platform isolated installers (`install.sh`, `install.ps1`, `install.bat`), `sentinel` CLI entrypoint, `python -m sentinel`, and `--version`/`--help` flags.
-- GitHub Actions CI matrix (Linux, macOS, Windows), issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/IMPLEMENTATION_STATUS.md`.
+- GitHub Actions CI matrix (Linux, macOS, Windows), issue/PR templates, `CONTRIBUTING.md`, and `SECURITY.md`.
 
 ### Fixed
+- The app took several seconds longer to start because it looked for a local AI server each time.
+- Unticked checkboxes were invisible in the light and dark themes.
+- Buttons and tabs with "&" in their name showed an underscore instead.
+- Tool Center lost inputs after each run, and its tool list was cut off.
+- Cancelling a capture left the Network page unusable until restart.
+- Recent files were never restored from the settings.
+- CI: Linux jobs install the system libraries PySide6 needs (`libEGL.so.1` was missing, so no test ran), and fake-tool tests now work on Windows.
+- `HashsumAdapter` returned a wrong digest for Windows paths, because `sha256sum` prefixes escaped lines with a backslash.
+- Configuration Builder no longer writes Linux configs with CRLF line endings when run on Windows.
+- Adapters launch the exact executable that was detected, refuse Windows `.bat`/`.cmd` wrappers (they pass arguments through `cmd.exe`), and tolerate output that is not valid UTF-8.
+- `ClamscanAdapter` reported "failed" when a scan succeeded and found a signature.
+- The Zeek output directory field opened a file picker instead of a folder picker.
 - `TSharkAdapter` no longer repeats `-T fields` per field; version detection now uses per-tool flags with a short timeout to avoid blocking the GUI thread.
 - `BaseAdapter.run` drains stdout/stderr continuously to avoid pipe-buffer deadlocks and supports an explicit safe working directory.
 - `NmapAdapter` now restricts scan types to non-evasive options and validates target/ports.

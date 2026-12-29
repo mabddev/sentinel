@@ -108,6 +108,7 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
     from sentinel.gui.ai_panel import AIAssistantPanel
     from sentinel.gui.config_builder_panel import ConfigBuilderPanel
     from sentinel.gui.dashboard import Dashboard
+    from sentinel.gui.detections_panel import DetectionsPanel
     from sentinel.gui.hash_panel import HashPanel
     from sentinel.gui.investigations_panel import InvestigationsPanel
     from sentinel.gui.logs.log_viewer import LogViewer
@@ -125,6 +126,7 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
     try:
         expected = {
             "dashboard": Dashboard,
+            "detections": DetectionsPanel,
             "investigations": InvestigationsPanel,
             "logs": LogViewer,
             "network": NetworkPanel,

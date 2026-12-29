@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import json
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -20,6 +21,8 @@ from typing import Optional
 from sentinel.core.logging import get_logger
 
 log = get_logger(__name__)
+
+_SEVERITIES = ("critical", "high", "medium", "low", "info")
 
 
 class ReportExporter:
@@ -144,33 +147,86 @@ class ReportExporter:
 
     @staticmethod
     def _render_html(report_name: str, data: dict) -> str:
-        """Render a simple HTML report with escaped dynamic content."""
-        safe_name = html.escape(report_name)
-        json_str = html.escape(json.dumps(data, indent=2, default=str))
+        """Render a self-contained HTML report.  All dynamic content is escaped."""
+
+        def esc(value: object) -> str:
+            return html.escape(str(value if value is not None else ""))
+
+        def table(headers: list[str], rows: list[list[str]]) -> str:
+            head = "".join(f"<th>{esc(h)}</th>" for h in headers)
+            body = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+            return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+
+        def badge(severity: object) -> str:
+            level = str(severity or "info").lower()
+            css = level if level in _SEVERITIES else "info"
+            return f'<span class="badge {css}">{esc(level)}</span>'
+
+        findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
+        rank = {name: i for i, name in enumerate(_SEVERITIES)}
+        findings.sort(key=lambda f: rank.get(str(f.get("severity")).lower(), len(rank)))
+        sections = []
+        if findings:
+            levels = Counter(str(f.get("severity") or "info").lower() for f in findings)
+            sections.append("<h2>Summary</h2>" + table(
+                ["Severity", "Findings"],
+                [[badge(name), str(levels[name])] for name in sorted(levels, key=lambda n: rank.get(n, len(rank)))],
+            ))
+            techniques: Counter = Counter()
+            for f in findings:
+                observed = f.get("observed_data") or {}
+                if observed.get("mitre_technique"):
+                    techniques[(observed["mitre_technique"], observed.get("mitre_name", ""))] += 1
+            if techniques:
+                sections.append("<h2>MITRE ATT&amp;CK techniques</h2>" + table(
+                    ["Technique", "Name", "Findings"],
+                    [[esc(t), esc(n), str(count)] for (t, n), count in techniques.most_common()],
+                ))
+            cards = []
+            for f in findings:
+                observed = {k: v for k, v in (f.get("observed_data") or {}).items() if v not in (None, "", [], {})}
+                place = " · ".join(esc(f[k]) for k in ("timestamp", "source_file", "record_reference") if f.get(k))
+                meaning = f"<p><b>What it may mean:</b> {esc(f['interpretation'])}</p>" if f.get("interpretation") else ""
+                facts = f"<pre>{esc(json.dumps(observed, indent=2, default=str))}</pre>" if observed else ""
+                cards.append(
+                    f'<div class="finding"><h3>{badge(f.get("severity"))} {esc(f.get("title"))}</h3>'
+                    f'<p class="meta">{place}<br>Confidence: {esc(f.get("confidence"))} · Status: {esc(f.get("status"))}</p>'
+                    f'<p>{esc(f.get("explanation"))}</p>{facts}{meaning}</div>'
+                )
+            sections.append("<h2>Findings</h2>" + "".join(cards))
+        correlations = [c for c in data.get("correlations") or [] if isinstance(c, dict)]
+        if correlations:
+            sections.append("<h2>Related findings</h2>" + table(
+                ["Severity", "Group", "Findings"],
+                [[badge(c.get("severity")), esc(c.get("title")), str(len(c.get("finding_ids") or []))] for c in correlations],
+            ))
+        other = {k: v for k, v in data.items() if k not in ("findings", "correlations")}
+        if other:
+            sections.append(f"<h2>Other data</h2><pre>{esc(json.dumps(other, indent=2, default=str))}</pre>")
+
         return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>SENTINEL Report: {safe_name}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SENTINEL Report: {esc(report_name)}</title>
 <style>
-  body {{ font-family: system-ui, -apple-system, sans-serif; margin: 2rem; }}
-  h1 {{ color: #2c3e50; }}
-  pre {{ background: #f5f5f5; padding: 1rem; border-radius: 4px; overflow-x: auto; }}
-  .meta {{ color: #666; font-size: 0.9rem; }}
-  .section {{ margin-top: 2rem; }}
+  body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #18202b; }}
+  h2 {{ margin-top: 2rem; }}
+  h3 {{ margin: 0 0 .3rem; font-size: 1rem; }}
+  table {{ border-collapse: collapse; width: 100%; }}
+  th, td {{ text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #d0d7e2; }}
+  pre {{ background: #f3f5f8; padding: .7rem; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }}
+  .meta {{ color: #5a6577; font-size: .85rem; overflow-wrap: anywhere; }}
+  .finding {{ border: 1px solid #d0d7e2; border-radius: 4px; padding: .8rem 1rem; margin: .8rem 0; break-inside: avoid; }}
+  .badge {{ color: #fff; background: #5a6577; border-radius: 3px; padding: .1rem .45rem; font-size: .75rem; text-transform: uppercase; }}
+  .critical {{ background: #7f1d1d; }} .high {{ background: #b91c1c; }} .medium {{ background: #a16207; }} .low {{ background: #1d4ed8; }}
 </style>
 </head>
 <body>
   <h1>SENTINEL Report</h1>
-  <p class="meta"><b>Report:</b> {safe_name}</p>
-  <p class="meta"><b>Generated:</b> {datetime.now(timezone.utc).isoformat()}</p>
-  <div class="section">
-    <h2>Report Data</h2>
-    <pre>{json_str}</pre>
-  </div>
-  <p class="meta" style="margin-top: 2rem;">
-    Generated by SENTINEL — Offline-first cybersecurity analysis platform.
-  </p>
+  <p class="meta"><b>Report:</b> {esc(report_name)}<br><b>Generated:</b> {datetime.now(timezone.utc).isoformat()}</p>
+  {"".join(sections)}
+  <p class="meta">Generated by SENTINEL. Findings are leads for review, not proof of an attack.</p>
 </body>
 </html>"""
-

@@ -85,7 +85,7 @@ def setup_logging(
 
     formatter = logging.Formatter(fmt=DEFAULT_FORMAT, datefmt=DATE_FORMAT)
 
-    if console:
+    if console and sys.stdout is not None:  # None when started without a terminal
         stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setLevel(level)
         stream_handler.setFormatter(formatter)

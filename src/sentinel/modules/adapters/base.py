@@ -68,7 +68,7 @@ class AdapterField:
 
     key: str
     label: str
-    kind: str = "text"  # "text", "file", "integer", "choice"
+    kind: str = "text"  # "text", "file", "directory", "integer", "choice"
     placeholder: str = ""
     default: str = ""
     choices: tuple[str, ...] = ()
@@ -98,6 +98,14 @@ class BaseAdapter:
     version_args: tuple[str, ...] = ("--version",)
     requires_authorization: bool = False
     fields: tuple[AdapterField, ...] = ()
+    install_hint: str = ""  # tool-specific advice shown when it is missing
+    # Exit codes that mean the tool ran properly (some use 1 for "match found").
+    success_exit_codes: tuple[int, ...] = (0,)
+
+    @property
+    def adapter_id(self) -> str:
+        """Unique key for menus and settings."""
+        return self.executable_name
 
     @property
     def display_name(self) -> str:
@@ -122,16 +130,25 @@ class BaseAdapter:
     # ------------------------------------------------------------------ #
     def _detect(self) -> None:
         """Detect whether the executable is available and its version."""
-        from sentinel.modules.adapters.executables import find_executable, get_tool_version
+        from sentinel.modules.adapters.executables import find_executable, get_tool_version, is_batch_wrapper
 
         path = find_executable(self.executable_name)
         if path is None:
             self._info.available = False
             self._info.error = (
                 f"{self.executable_name} is not installed. "
-                f"Install it via your system package manager to use this adapter."
+                f"{self.install_hint or 'Install it via your system package manager to use this adapter.'}"
             )
             log.warning("Adapter %s: %s not available", self.executable_name, self.executable_name)
+            return
+
+        if is_batch_wrapper(path):
+            self._info.available = False
+            self._info.error = (
+                f"{path} is a batch wrapper, which cannot be given arguments safely. "
+                f"Install the native {self.executable_name} executable instead."
+            )
+            log.warning("Adapter %s: refusing batch wrapper %s", self.executable_name, path)
             return
 
         self._info.available = True
@@ -170,6 +187,17 @@ class BaseAdapter:
         """
         raise NotImplementedError
 
+    def build_command(self, config: dict) -> list[str]:
+        """Return the full argument list, including the user's extra arguments.
+
+        Extra arguments go before a ``--`` marker, after which a tool would
+        read them as file names.
+        """
+        argv = self.build_arguments(config)
+        extra = [str(a) for a in config.get("extra_args") or []]
+        at = argv.index("--") if "--" in argv else len(argv)
+        return [*argv[:at], *extra, *argv[at:]]
+
     def parse_output(self, stdout: str, stderr: str) -> list[dict]:
         """Parse tool output into a list of finding dictionaries."""
         raise NotImplementedError
@@ -204,6 +232,8 @@ class BaseAdapter:
         import subprocess
         import time
 
+        from sentinel.modules.adapters.executables import resolve_command
+
         start = time.time()
 
         # Validate config first.
@@ -218,7 +248,7 @@ class BaseAdapter:
 
         # Build argument list (no shell interpolation).
         try:
-            argv = self.build_arguments(config)
+            argv = self.build_command(config)
         except Exception as exc:  # pragma: no cover - defensive
             return AdapterResult(
                 adapter_name=self.executable_name,
@@ -245,10 +275,13 @@ class BaseAdapter:
 
         try:
             proc = subprocess.Popen(
-                argv,
+                resolve_command(argv),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=cwd,
             )
         except FileNotFoundError:
@@ -320,7 +353,7 @@ class BaseAdapter:
             return AdapterResult(
                 adapter_name=self.executable_name,
                 command=argv,
-                status=AdapterStatus.COMPLETED if ret == 0 else AdapterStatus.FAILED,
+                status=AdapterStatus.COMPLETED if ret in self.success_exit_codes else AdapterStatus.FAILED,
                 exit_code=ret,
                 stdout=stdout,
                 stderr=stderr,

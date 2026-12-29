@@ -253,12 +253,14 @@ say "Verified command: $INSTALLED_VER"
 # Create a desktop menu entry on Linux when not disabled.
 if [ "$OS_NAME" = "Linux" ] && [ "$CREATE_DESKTOP" -eq 1 ]; then
     mkdir -p "$(dirname -- "$DESKTOP_FILE")"
+    ICON_PATH="$("$VENV_PYTHON" -c "import os, sentinel; print(os.path.join(os.path.dirname(sentinel.__file__), 'gui', 'assets', 'sentinel.png'))")"
     cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=SENTINEL
 Comment=Offline-first cybersecurity analysis, investigation, and configuration platform
 Exec="$LAUNCHER"
+Icon=$ICON_PATH
 Terminal=false
 Categories=Security;System;Utility;
 StartupWMClass=SENTINEL

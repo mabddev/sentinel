@@ -24,7 +24,7 @@ class AIProviderRegistry:
     def register(self, provider: AIProvider) -> None:
         """Register an AI provider."""
         self._providers[provider.provider_id] = provider
-        log.debug("Registered AI provider %r (available=%s)", provider.provider_id, provider.is_available())
+        log.debug("Registered AI provider %r", provider.provider_id)  # no availability check: it uses the network
 
     def get_provider(self, provider_id: str) -> Optional[AIProvider]:
         return self._providers.get(provider_id)
@@ -57,8 +57,8 @@ class AIProviderRegistry:
     ) -> bool:
         """Update a registered provider's in-memory configuration.
 
-        Settings are never written to ``settings.json``; API keys are always
-        read from the named environment variable at request time.
+        Only the endpoint, model, and variable name may be saved.  API keys
+        are read at request time and never stored.
         """
         provider = self._providers.get(provider_id)
         if provider is None or provider.config is None:
@@ -82,10 +82,15 @@ def build_default_registry() -> AIProviderRegistry:
     and must never be required for core functionality.
     """
     registry = AIProviderRegistry()
+    from sentinel.modules.ai.hosted_providers import AnthropicProvider, GeminiProvider, preset_providers
     from sentinel.modules.ai.openai_provider import OpenAICompatibleProvider
     from sentinel.modules.ai.ollama_provider import OllamaProvider
 
     registry.register(OpenAICompatibleProvider())
+    registry.register(GeminiProvider())
+    registry.register(AnthropicProvider())
+    for provider in preset_providers():
+        registry.register(provider)
     registry.register(OllamaProvider())
     return registry
 

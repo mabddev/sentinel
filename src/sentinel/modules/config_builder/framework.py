@@ -146,7 +146,8 @@ class ConfigGenerator:
         backup_path = self.backup(file_path)
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(generated.content, encoding="utf-8")
+            # Bytes, not text: Windows would turn LF into CRLF and break Linux configs.
+            file_path.write_bytes(generated.content.encode("utf-8"))
             log.info("Applied configuration to %s", file_path)
         except OSError as exc:
             log.exception("Failed to apply configuration to %s: %s", file_path, exc)

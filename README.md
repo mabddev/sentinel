@@ -1,156 +1,91 @@
+<div align="center">
+
+<img src="src/sentinel/gui/assets/sentinel.png" width="96" alt="">
+
 # SENTINEL
 
-**Offline-first desktop cybersecurity analysis, investigation, tool-orchestration, and configuration platform.**
+**Find suspicious activity in logs and network captures, on your own computer.**
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
-[![GUI: PySide6](https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt-41CD52.svg)](https://doc.qt.io/qtforpython-6/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](#installation)
-[![Offline-First](https://img.shields.io/badge/mode-offline--first-0A66C2.svg)](#design-principles)
 [![CI](https://github.com/mabddev/sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/mabddev/sentinel/actions/workflows/ci.yml)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-SENTINEL brings log analysis, offline packet-capture inspection, hash identification & authorized auditing, local threat-intelligence matching, firewall/SSH configuration building, external CLI tool orchestration, correlation/reporting, and optional AI assistance into **one native desktop workspace** — built with PySide6 / Qt Widgets (no browser engine, no mandatory cloud backend, no GPU required).
+![Detections page listing attacks found in the demo evidence](docs/images/detections.png)
 
----
+</div>
 
-## Features & Current UI Coverage
+SENTINEL is a desktop app for security analysis. Open a log or packet capture and it is scanned for attacks straight away, with each finding tied to its evidence and a MITRE ATT&CK technique. Analysis runs offline. Nothing is sent to an outside service unless you ask for it.
 
-Every sidebar section is wired to a native desktop panel (no placeholder pages):
+## Try it in a minute
 
-| Module | What works now | Notes / Status |
-|---|---|---|
-| **Dashboard** | Live SQLite counts, quick navigation, CLI tool readiness | Refreshes on demand (no polling) |
-| **Log Analyzer** | Read-only import (JSON/JSONL, CSV, Syslog RFC 3164/5424 incl. `.gz`, plain text, Windows Event XML), parser override, SHA-256 provenance tab, non-destructive filter, raw record inspector | Binary `.evtx` requires optional `python-evtx` |
-| **Network Forensics** | Streaming stdlib PCAP/PCAPNG parser, Conversations/DNS/Packets/Saved Captures tabs, IP/domain indicator extractor | Scapy/TShark optional |
-| **Hash Intelligence** | Single & batch probabilistic format identification with ambiguity flags; authorized local Hashcat audit workflow (redacted by default) | Requires `hashcat` on `PATH` for auditing |
-| **Threat Intelligence** | Import local Tor exit-relay snapshots & IOC lists (CSV/text), offline matching against stored events/conversations/DNS, persisted `tor_matches` table, opt-in consent-gated VirusTotal enrichment with local cache & rate limit | VirusTotal requires `SENTINEL_VT_KEY` and explicit consent; no automatic external lookups |
-| **Configuration Builder** | UFW, nftables, firewalld, Windows Defender Firewall, and OpenSSH client/server forms, strict input validation, unified diff, export, backed-up apply with confirmation, and one-click rollback | Safe-by-default; no automatic system changes |
-| **Tool Center** | Detects 15 optional CLI tools (`nmap`, `tshark`, `hashcat`, `john`, `yara`, `zeek`, `clamscan`, `exiftool`, `strings`, `tcpdump`, `journalctl`, `binwalk`, `openssl`, `file`, `sha256sum`), dynamic validated forms, exact argument-list preview (no shell interpolation), async Run/Cancel with timeout & authorization checks | Optional tools detected at runtime |
-| **Investigations** | Findings table, manual finding entry, deterministic correlation engine, filterable timeline, JSON/HTML/PDF report export | PDF falls back to HTML if ReportLab/wkhtmltopdf absent |
-| **AI Assistant & Plugins** | Live OpenAI-compatible & local Ollama completions (off GUI thread), endpoint/model/env-var config, explicit evidence picker, consent & sensitive-data redaction, hypothesis labeling, safe plugin manifest discovery & approval gating | API keys read from env vars only; plugins are metadata-only (no third-party code execution) |
-| **Settings** | Low-resource mode, max concurrent jobs, live `system` / `light` / `dark` themes, log level, custom SQLite DB path | Credentials are never stored in `settings.json` |
+Install SENTINEL, open **Detections**, and choose **Load demo evidence**. It creates harmless sample logs and a capture of a staged attack, then shows what it finds.
 
-See [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md) for the full milestone-by-milestone breakdown of **what's done, what's partial, and what's left**.
+## Features
 
----
-
-## Installation
-
-SENTINEL installs into an **isolated user virtual environment** so it never modifies your system Python packages (PEP 668 safe, no `sudo` or administrator rights required). The installer places a `sentinel` launcher on your `PATH` so you can run it from any terminal without activating a virtual environment.
-
-**Requirement:** Python 3.9+
-
-### Linux / macOS / WSL / BSD
-
-From a local clone:
-
-```sh
-./install.sh
-```
-
-Or directly from GitHub:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/mabddev/sentinel/master/install.sh | sh
-```
-
-| Flag | Purpose |
+| | |
 |---|---|
-| `--editable` / `-e` | Editable install from local source checkout |
-| `--dev` | Install optional test dependencies (`pytest`, `pytest-qt`) |
-| `--no-path` | Skip updating shell profile `PATH` |
-| `--no-desktop` | Skip creating the Linux `.desktop` launcher entry |
-| `--uninstall` | Remove isolated venv, launcher, and `.desktop` entry (keeps user data) |
+| **Detections** | 26 rules for logs and captures: brute force, web attacks, reverse shells, port scans, beaconing, DNS tunnelling, and more. Filter, review, export to CSV, and adjust the sensitivity. |
+| **Log Analyzer** | Reads JSON, CSV, syslog, plain text, Windows Event XML, and `.gz` files, plus `.evtx` with the optional `python-evtx` package. Every file is recorded with its SHA-256. |
+| **Network Forensics** | Built-in PCAP and PCAPNG reader for conversations, DNS, web requests, and TLS server names. |
+| **AI Assistant** | Reads your findings, logs, captures, and tool results to answer questions, and opens the right page for you. Works with OpenAI, Google Gemini, Anthropic Claude, Groq, Mistral, DeepSeek, OpenRouter, or fully offline with Ollama and LM Studio. |
+| **Threat Intelligence** | VirusTotal lookups for IP addresses, domains, links, and file hashes, one or many at a time. Offline matching against your own indicator and Tor relay lists. |
+| **Tool Center** | Forms for 25 command-line tools such as Nmap, TShark, YARA, Suricata, and Volatility. Save presets, options, and favorites, or add your own tools. |
+| **Investigations** | Groups related findings, builds a timeline, and exports HTML, PDF, or JSON reports. |
+| **Hash Intelligence** | Identifies hash formats and runs authorized Hashcat audits. |
+| **Configuration Builder** | Creates firewall and SSH configurations, with a preview, backup, and rollback. |
 
-### Windows
+| Dashboard | Tool Center |
+|---|---|
+| ![Dashboard with counts and the most serious findings](docs/images/dashboard.png) | ![Tool Center with a tool form and its results](docs/images/tool-center.png) |
 
-From PowerShell in a local clone:
+## Install
 
-```powershell
-.\install.ps1
-```
-
-Or from Command Prompt / double-click:
-
-```bat
-install.bat
-```
-
-Supported flags: `-Editable`, `-Dev`, `-NoPath`, `-Uninstall`.
-
-### Usage
-
-After opening a new terminal:
+You need [Python 3.9 or newer](https://www.python.org/downloads/). SENTINEL is installed in its own environment, without administrator rights.
 
 ```sh
-sentinel            # Launch the desktop GUI
-sentinel --version  # Print version without starting the GUI
-sentinel --help     # Show CLI options
+git clone https://github.com/mabddev/sentinel.git
+cd sentinel
 ```
 
-You can also run `python -m sentinel` or `python -m sentinel.app`.
+**Windows:** double-click `install.bat`, or run `.\install.ps1` in PowerShell. SENTINEL then appears in the Start menu.
 
----
+**Linux and macOS:** run `./install.sh`. On Linux, SENTINEL also appears in the application menu.
 
-## Design Principles
+You can also start it from a new terminal with `sentinel`. To remove it, run the installer again with `-Uninstall` on Windows or `--uninstall` elsewhere; your data is kept.
 
-- **Offline-first:** Core parsing, searching, correlation, config generation, and reports run without internet access.
-- **Safe-by-default:** Evidence files are opened read-only; active scans and hash audits require explicit authorization; config applies always create a timestamped backup and require confirmation.
-- **No shell interpolation:** External CLI adapters always pass argument lists to `subprocess`.
-- **Evidence-based:** Findings preserve provenance and distinguish observed facts from interpretations or AI hypotheses.
-- **Low-resource:** Native Qt widgets, streaming parsers, bounded `QThreadPool` workers, zero polling timers, zero animations.
+## API keys
 
----
+VirusTotal and cloud AI providers need your own key. Paste it into the app, which forgets it when closed, or set an environment variable to keep it:
+
+| Service | Variable |
+|---|---|
+| VirusTotal | `SENTINEL_VT_KEY` |
+| OpenAI or compatible | `SENTINEL_OPENAI_KEY` |
+| Google Gemini | `GEMINI_API_KEY` |
+| Anthropic Claude | `ANTHROPIC_API_KEY` |
+| Groq, Mistral, DeepSeek, OpenRouter | `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` |
+
+## Privacy and safety
+
+- Evidence files are only read, never changed.
+- Lookups and AI questions are sent only after you tick a consent box. IP addresses, names, and secrets are hidden from the AI unless you turn that off.
+- The AI assistant asks before opening a new file. It can fill in a tool or a lookup, but only you can start it.
+- Files are never uploaded to VirusTotal, only their SHA-256.
+- API keys are never written to disk.
+- Findings are leads to check, not proof of an attack. Only scan systems you are authorized to test.
 
 ## Development
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate       # Windows: .venv\Scripts\Activate.ps1
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-
-# Run the app
-sentinel
-
-# Run the test suite (headless-safe)
-QT_QPA_PLATFORM=offscreen pytest -v
+pytest
 ```
 
-### Repository Layout
-
-```text
-sentinel/
-├── .github/                  # CI workflow, issue & PR templates
-├── docs/
-│   └── IMPLEMENTATION_STATUS.md
-├── src/sentinel/
-│   ├── app.py                # Application entrypoint & CLI flags
-│   ├── __main__.py           # `python -m sentinel` support
-│   ├── core/                 # Config, SQLite DB & migrations, JobManager, EventBus, logging
-│   ├── models/               # NormalizedEvent, Finding, EvidenceRecord contracts
-│   ├── modules/              # Logs, network, hashes, adapters, config_builder, correlation, AI, plugins
-│   └── gui/                  # Native PySide6 theme, shared widgets, and all 10 module panels
-├── tests/                    # Unit & headless Qt GUI tests + synthetic fixtures
-├── install.sh                # Linux/macOS/WSL/BSD isolated installer
-├── install.ps1 / install.bat # Windows isolated installer
-├── pyproject.toml
-├── CONTRIBUTING.md
-├── SECURITY.md
-└── CHANGELOG.md
-```
-
-Generated databases, logs, caches, imported evidence, and user configuration live in the platform app-data directory outside the source tree.
-
----
-
-## Documentation
-
-- [`SENTINEL_PROJECT_SPECIFICATION.md`](SENTINEL_PROJECT_SPECIFICATION.md) — Governing project specification & roadmap
-- [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md) — Detailed progress matrix (done vs partial vs remaining)
-- [`CHANGELOG.md`](CHANGELOG.md) — Release and change history
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contributor guidelines
-- [`SECURITY.md`](SECURITY.md) — Vulnerability reporting & security design commitments
+The code is in `src/sentinel`: `gui` for the pages, `modules` for parsing, detection, and integrations, and `core` for storage, settings, and background jobs. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for what has changed.
 
 ## License
 
-MIT License — see [`LICENSE`](LICENSE).
+[MIT](LICENSE)

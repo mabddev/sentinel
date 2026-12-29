@@ -27,18 +27,19 @@ from PySide6.QtWidgets import (
 from sentinel import __version__
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
-from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader
+from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader, make_table, severity_item
 from sentinel.modules.adapters.registry import get_cached_registry
 
 log = get_logger(__name__)
 
 _QUICK_NAV = [
-    ("Import & analyze logs", "logs"),
+    ("Review suspicious activity", "detections"),
+    ("Import and analyze logs", "logs"),
     ("Inspect packet captures", "network"),
     ("Identify or audit hashes", "hashes"),
-    ("Check IOCs & Tor relays", "intelligence"),
-    ("Build firewall & SSH configs", "config"),
-    ("Review investigations & reports", "investigations"),
+    ("Check IOCs and Tor relays", "intelligence"),
+    ("Build firewall and SSH configs", "config"),
+    ("Review investigations and reports", "investigations"),
 ]
 
 
@@ -95,6 +96,18 @@ class Dashboard(QWidget):
         for idx, tile in enumerate(tiles):
             metrics_row.addWidget(tile, 0, idx)
         root.addLayout(metrics_row)
+
+        # --- Most serious open findings ------------------------------ #
+        attention = QGroupBox("Needs attention")
+        attention_layout = QVBoxLayout(attention)
+        self.attention_table = make_table(["Severity", "Finding", "Status"], stretch=1)
+        self.attention_table.setMaximumHeight(185)
+        self.attention_table.cellDoubleClicked.connect(lambda *_: self.navigate_requested.emit("detections"))
+        self.attention_empty = QLabel("No high or critical findings. Import a log or capture to scan it.")
+        self.attention_empty.setObjectName("pageSubtitle")
+        attention_layout.addWidget(self.attention_table)
+        attention_layout.addWidget(self.attention_empty)
+        root.addWidget(attention)
 
         # --- Quick actions + Tool readiness -------------------------- #
         body = QHBoxLayout()
@@ -162,6 +175,27 @@ class Dashboard(QWidget):
                         counts[table] = int(row["n"]) if row else 0
             except Exception:
                 log.debug("Dashboard could not read all tables from %s", self._db_path, exc_info=True)
+
+        top = []
+        if self._db_path and Path(self._db_path).exists():
+            try:
+                with get_connection(Path(self._db_path)) as conn:
+                    top = conn.execute(
+                        """
+                        SELECT severity, title, status FROM findings
+                        WHERE severity IN ('critical', 'high') AND status != 'dismissed'
+                        ORDER BY severity = 'critical' DESC, timestamp DESC LIMIT 5
+                        """
+                    ).fetchall()
+            except Exception:
+                log.debug("Dashboard could not read findings", exc_info=True)
+        self.attention_table.setRowCount(len(top))
+        for r, row in enumerate(top):
+            self.attention_table.setItem(r, 0, severity_item(row["severity"]))
+            self.attention_table.setItem(r, 1, QTableWidgetItem(row["title"]))
+            self.attention_table.setItem(r, 2, QTableWidgetItem(row["status"]))
+        self.attention_table.setVisible(bool(top))
+        self.attention_empty.setVisible(not top)
 
         self.tile_evidence.set_value(counts["evidence"])
         self.tile_events.set_value(counts["events"])

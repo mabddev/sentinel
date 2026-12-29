@@ -368,7 +368,7 @@ class ConfigBuilderPanel(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Export generated configuration", "", "All files (*)")
         if not path:
             return
-        Path(path).write_text(self._last_generated.content, encoding="utf-8")
+        Path(path).write_bytes(self._last_generated.content.encode("utf-8"))
         self.banner.set_notice(f"Exported configuration to {path}.", kind="ok")
 
     def _apply_dialog(self) -> None:

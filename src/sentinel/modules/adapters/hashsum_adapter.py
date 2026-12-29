@@ -7,8 +7,15 @@ Read-only and offline; provides verifiable evidence provenance.
 
 from __future__ import annotations
 
+import re
+
 from sentinel.modules.adapters.base import AdapterField, BaseAdapter
 from sentinel.modules.adapters.helpers import validate_existing_file, validate_no_option_prefix
+
+# "<digest>  <path>" (text) or "<digest> *<path>" (binary).  A leading backslash
+# means the path is escaped, which is always the case for Windows paths.
+_LINE_RE = re.compile(r"^(\\?)([0-9a-fA-F]{32,128}) [ *](.+)$")
+_ESCAPES = {"\\\\": "\\", "\\n": "\n", "\\r": "\r"}
 
 _ALLOWED = ("sha256sum", "sha1sum", "md5sum")
 
@@ -54,9 +61,12 @@ class HashsumAdapter(BaseAdapter):
 
     def parse_output(self, stdout: str, stderr: str) -> list[dict]:
         line = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
-        digest, _, path = line.partition("  ")
-        if len(digest) < 32:
+        match = _LINE_RE.match(line)
+        if match is None:
             return []
+        escaped, digest, path = match.groups()
+        if escaped:
+            path = re.sub(r"\\[\\nr]", lambda m: _ESCAPES[m.group()], path)
         return [
             {
                 "category": "file_checksum",

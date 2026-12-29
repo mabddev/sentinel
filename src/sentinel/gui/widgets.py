@@ -3,14 +3,49 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+
+# Readable on both light and dark table backgrounds; the word is always shown too.
+_SEVERITY_COLORS = {"critical": "#E11D48", "high": "#EA580C", "medium": "#B7791F", "low": "#3B82F6", "info": "#7C8798"}
+
+
+def make_table(headers: list[str], *, stretch: int) -> QTableWidget:
+    """Return a read-only, row-selecting table whose ``stretch`` column fills the width."""
+    table = QTableWidget(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.verticalHeader().setVisible(False)
+    table.setEditTriggers(QTableWidget.NoEditTriggers)
+    table.setSelectionBehavior(QTableWidget.SelectRows)
+    table.setSelectionMode(QTableWidget.SingleSelection)
+    table.setAlternatingRowColors(True)
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(QHeaderView.ResizeToContents)
+    header.setSectionResizeMode(stretch, QHeaderView.Stretch)
+    return table
+
+
+def severity_item(severity: object) -> QTableWidgetItem:
+    """Return a table cell with a severity name in its color."""
+    level = str(severity or "info").lower()
+    item = QTableWidgetItem(level.capitalize())
+    font = item.font()
+    font.setBold(True)
+    item.setFont(font)
+    item.setForeground(QColor(_SEVERITY_COLORS.get(level, _SEVERITY_COLORS["info"])))
+    return item
 
 
 class PageHeader(QWidget):
@@ -102,6 +137,9 @@ class NoticeBanner(QFrame):
 
         layout.addWidget(self.prefix_label)
         layout.addWidget(self.text_label, stretch=1)
+
+    def text(self) -> str:
+        return self.text_label.text()
 
     def set_notice(self, text: str, kind: str = "info") -> None:
         self.setProperty("kind", kind)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -46,6 +47,26 @@ def parse_timestamp(value: Optional[str]) -> Optional[str]:
         pass
     # Fallback: return as-is so it can be inspected in raw_event.
     return value
+
+
+_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+_ACCESS_RE = re.compile(r"\[(\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]")
+_SYSLOG_RE = re.compile(r"^(?:<\d+>)?(\w{3}\s+\d{1,2} \d{2}:\d{2}:\d{2})\b")
+
+
+def find_timestamp(line: str) -> Optional[str]:
+    """Find an ISO, web-server, or syslog timestamp in a line of text."""
+    head = line[:300]
+    if match := _ACCESS_RE.search(head):
+        try:
+            return datetime.strptime(match.group(1), "%d/%b/%Y:%H:%M:%S %z").isoformat()
+        except ValueError:
+            return None
+    if match := _ISO_RE.search(head):
+        return parse_timestamp(re.sub(r"\.\d+", "", match.group()))
+    if match := _SYSLOG_RE.match(head):
+        return parse_timestamp(match.group(1))
+    return None
 
 
 def extract_ips(text: Optional[str]) -> list[str]:

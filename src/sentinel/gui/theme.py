@@ -8,8 +8,12 @@ Designed for a calm, native desktop forensic workstation:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
+
+_ASSETS = (Path(__file__).parent / "assets").as_posix()
 
 DARK_TOKENS = {
     "window": "#14181F",
@@ -81,6 +85,7 @@ def build_stylesheet(theme: str) -> str:
         }
         """
 
+    mode = "dark" if mode == "dark" else "light"
     t = DARK_TOKENS if mode == "dark" else LIGHT_TOKENS
     return f"""
     QMainWindow, QWidget {{
@@ -247,6 +252,8 @@ def build_stylesheet(theme: str) -> str:
         border: 1px solid {t["border"]};
         gridline-color: {t["border"]};
         border-radius: 4px;
+        selection-background-color: {t["accent"]};
+        selection-color: #FFFFFF;
     }}
     QHeaderView::section {{
         background-color: {t["surface_alt"]};
@@ -281,6 +288,64 @@ def build_stylesheet(theme: str) -> str:
         background-color: transparent;
         spacing: 6px;
     }}
+    QCheckBox::indicator {{
+        width: 14px;
+        height: 14px;
+        border: 1px solid {t["text_muted"]};
+        border-radius: 3px;
+        background-color: {t["surface"]};
+    }}
+    QCheckBox::indicator:hover, QCheckBox::indicator:focus {{
+        border-color: {t["accent"]};
+    }}
+    QCheckBox::indicator:checked {{
+        background-color: {t["accent"]};
+        border-color: {t["accent"]};
+        image: url("{_ASSETS}/check.png");
+    }}
+    QCheckBox:focus {{
+        color: {t["accent"]};
+    }}
+    QComboBox::drop-down {{
+        border: none;
+        width: 22px;
+    }}
+    QComboBox::down-arrow, QSpinBox::down-arrow {{
+        image: url("{_ASSETS}/down-{mode}.png");
+        width: 12px;
+        height: 12px;
+    }}
+    QSpinBox::up-arrow {{
+        image: url("{_ASSETS}/up-{mode}.png");
+        width: 12px;
+        height: 12px;
+    }}
+    QSpinBox {{
+        padding-right: 22px;
+    }}
+    QSpinBox::up-button, QSpinBox::down-button {{
+        subcontrol-origin: border;
+        width: 20px;
+        border: none;
+    }}
+    QSpinBox::up-button {{ subcontrol-position: top right; }}
+    QSpinBox::down-button {{ subcontrol-position: bottom right; }}
+    QScrollBar {{
+        background-color: transparent;
+        border: none;
+    }}
+    QScrollBar:vertical {{ width: 12px; }}
+    QScrollBar:horizontal {{ height: 12px; }}
+    QScrollBar::handle {{
+        background-color: {t["border"]};
+        border-radius: 4px;
+        margin: 2px;
+    }}
+    QScrollBar::handle:hover {{ background-color: {t["text_muted"]}; }}
+    QScrollBar::handle:vertical {{ min-height: 28px; }}
+    QScrollBar::handle:horizontal {{ min-width: 28px; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background-color: transparent; }}
     QStatusBar {{
         background-color: {t["sidebar"]};
         border-top: 1px solid {t["border"]};

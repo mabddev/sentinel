@@ -20,12 +20,19 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+
+      # PySide6 links against these even with the offscreen platform plugin.
+      - name: Install Qt system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
 
       - name: Install package and dev dependencies
         run: |
@@ -38,6 +45,16 @@ jobs:
 
       - name: Run unit tests
         run: pytest -v
+
+      - name: Verify Windows installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "sentinel install"
+          $menu = Join-Path $root "menu"
+          .\install.ps1 -NoPath -InstallDir $root -BinDir "$root\bin" -ShortcutDir $menu
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\SENTINEL.lnk")
+          if (-not (Test-Path $link.TargetPath)) { throw "The Start menu entry does not point to an installed program." }
 
       - name: Verify CLI entrypoint
         run: |

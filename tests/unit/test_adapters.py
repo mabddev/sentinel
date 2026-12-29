@@ -1,5 +1,6 @@
 """Tests for tool adapters (base, registry, and concrete adapters)."""
 
+import sys
 import tempfile
 from pathlib import Path
 
@@ -98,7 +99,7 @@ def test_is_tool_available():
 
 
 def test_get_tool_version():
-    ver = get_tool_version(["python3", "--version"])
+    ver = get_tool_version([sys.executable, "--version"])
     assert ver is not None
     assert "Python" in ver or "3." in ver
 

@@ -1,24 +1,27 @@
 # Cross-platform Windows installer for SENTINEL (PowerShell 5.1 / 7+).
 #
 # Installs SENTINEL into an isolated user virtual environment so system Python
-# packages are never modified, creates a `sentinel.cmd` shim in your user bin
-# folder, and adds that folder to your User PATH (no administrator rights needed).
+# packages are never modified, adds SENTINEL to the Start menu, creates a
+# `sentinel.cmd` shim in your user bin folder, and adds that folder to your User PATH (no administrator rights needed).
 #
 # Usage:
 #   .\install.ps1                  # Install (local repo if present, else GitHub)
 #   .\install.ps1 -Editable        # Editable install from local repo
 #   .\install.ps1 -Dev             # Include dev/test dependencies
 #   .\install.ps1 -NoPath          # Do not modify User PATH
-#   .\install.ps1 -Uninstall       # Remove SENTINEL venv and shim (keeps user data)
+#   .\install.ps1 -NoShortcut      # Do not add SENTINEL to the Start menu
+#   .\install.ps1 -Uninstall       # Remove SENTINEL venv, shim, and shortcut (keeps user data)
 
 [CmdletBinding()]
 param(
     [switch]$Editable,
     [switch]$Dev,
     [switch]$NoPath,
+    [switch]$NoShortcut,
     [switch]$Uninstall,
     [string]$InstallDir = $(Join-Path $env:LOCALAPPDATA "SENTINEL"),
     [string]$BinDir = $(Join-Path $env:LOCALAPPDATA "SENTINEL\bin"),
+    [string]$ShortcutDir = [Environment]::GetFolderPath("Programs"),
     [string]$RepoUrl = "https://github.com/mabddev/sentinel.git",
     [string]$Python = ""
 )
@@ -27,16 +30,20 @@ $ErrorActionPreference = "Stop"
 
 $VenvDir = Join-Path $InstallDir "venv"
 $Launcher = Join-Path $BinDir "sentinel.cmd"
+$Shortcut = Join-Path $ShortcutDir "SENTINEL.lnk"
 
 function Uninstall-Sentinel {
     Write-Host "Uninstalling SENTINEL..."
     if (Test-Path $Launcher) {
         Remove-Item -Force $Launcher
     }
+    if (Test-Path $Shortcut) {
+        Remove-Item -Force $Shortcut
+    }
     if (Test-Path $VenvDir) {
         Remove-Item -Recurse -Force $VenvDir
     }
-    Write-Host "Removed launcher ($Launcher) and virtual environment ($VenvDir)."
+    Write-Host "Removed the Start menu entry, launcher ($Launcher), and virtual environment ($VenvDir)."
     Write-Host "Note: Your user data, logs, settings, and databases were left untouched."
 }
 
@@ -132,6 +139,18 @@ Set-Content -Path $Launcher -Value $ShimContent -Encoding ASCII
 
 $InstalledVer = (& $Launcher --version 2>&1) -join " "
 Write-Host "Verified command: $InstalledVer"
+
+if (-not $NoShortcut) {
+    $IconPath = & $VenvPython -c "import os, sentinel; print(os.path.join(os.path.dirname(sentinel.__file__), 'gui', 'assets', 'sentinel.ico'))"
+    New-Item -ItemType Directory -Force -Path $ShortcutDir | Out-Null
+    $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+    $Link.TargetPath = Join-Path $VenvDir "Scripts\sentinel-gui.exe"
+    $Link.WorkingDirectory = $env:USERPROFILE
+    $Link.IconLocation = "$IconPath,0"
+    $Link.Description = "Security log, network, and evidence analysis"
+    $Link.Save()
+    Write-Host "Added SENTINEL to the Start menu."
+}
 
 if (-not $NoPath) {
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")

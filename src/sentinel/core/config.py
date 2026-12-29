@@ -8,7 +8,7 @@ should use the OS secure credential storage (see specification section 15).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
@@ -34,6 +34,13 @@ class AppSettings:
     theme: str = "system"
     recent_files: list[str] = field(default_factory=list)
     database_path: str = ""
+    auto_detect: bool = True  # scan evidence as soon as it is imported
+    detection_sensitivity: str = "normal"  # low | normal | high
+    tool_options: dict[str, dict] = field(default_factory=dict)  # per tool: path, timeout, extra_args, favorite
+    tool_presets: dict[str, dict] = field(default_factory=dict)  # per tool: preset name -> form values
+    custom_tools: list[dict] = field(default_factory=list)
+    ai_provider: str = ""
+    ai_options: dict[str, dict] = field(default_factory=dict)  # per provider: base_url, model, api_key_env
 
 
 def _default_settings_path() -> Path:
@@ -65,11 +72,16 @@ class ConfigService:
         try:
             with self._path.open("r", encoding="utf-8") as f:
                 data = json.load(f)
+            # Ignore unknown keys and values of the wrong type, so one bad entry
+            # in the file cannot stop the app from starting.
+            defaults = AppSettings()
             self._settings = AppSettings(**{
-                k: v for k, v in data.items() if hasattr(AppSettings, k)
+                f.name: data[f.name]
+                for f in fields(AppSettings)
+                if f.name in data and type(data[f.name]) is type(getattr(defaults, f.name))
             })
             log.info("Settings loaded from %s", self._path)
-        except (json.JSONDecodeError, OSError, TypeError) as exc:
+        except (ValueError, OSError, TypeError) as exc:
             log.warning("Failed to load settings (%s); using defaults", exc)
             self._settings = AppSettings()
         self._loaded = True

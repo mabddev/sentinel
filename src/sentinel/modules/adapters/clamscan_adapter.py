@@ -20,6 +20,7 @@ class ClamscanAdapter(BaseAdapter):
     executable_name = "clamscan"
     version = "1.0"
     capabilities = ["signature-scan", "malware-screening", "offline"]
+    success_exit_codes = (0, 1)  # 1 = signature found
     fields = (
         AdapterField("target", "File or directory", "text", required=True),
         AdapterField("recursive", "Scan directories recursively", "choice", choices=("No", "Yes"), default="Yes"),

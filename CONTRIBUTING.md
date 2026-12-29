@@ -3,7 +3,7 @@
 Thank you for contributing to SENTINEL!
 
 ## Core principles
-Every contribution should respect the project principles in [`SENTINEL_PROJECT_SPECIFICATION.md`](SENTINEL_PROJECT_SPECIFICATION.md):
+Every contribution should follow these principles:
 
 - **Offline-first:** Core features must work without internet access.
 - **Cross-platform:** Keep Linux, macOS, and Windows paths/APIs portable.

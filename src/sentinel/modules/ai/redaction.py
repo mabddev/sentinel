@@ -8,10 +8,12 @@ is transmitted; originals are never included in the returned summary.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass, field
 
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_IPV6_RE = re.compile(r"(?<![\w:])[0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F.:]*(?![\w:])")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SECRET_ASSIGN_RE = re.compile(
     r"\b(api[_-]?key|token|password|passwd|secret|authorization|bearer)\s*[:=]\s*"
@@ -57,6 +59,15 @@ def redact_sensitive_text(text: str, *, redact: bool = True) -> RedactionResult:
     _sub(_KEY_PATTERN_RE, "[REDACTED_KEY]", "key")
     _sub(_EMAIL_RE, "[REDACTED_EMAIL]", "email")
     _sub(_IPV4_RE, "[REDACTED_IP]", "IPv4")
+    def _hide_ipv6(match: re.Match) -> str:
+        try:
+            ipaddress.IPv6Address(match.group())
+        except ValueError:  # a clock time or MAC address
+            return match.group()
+        counts["IPv6"] = counts.get("IPv6", 0) + 1
+        return "[REDACTED_IP]"
+
+    out = _IPV6_RE.sub(_hide_ipv6, out)
     _sub(_USER_ASSIGN_RE, None, "username", lambda m: f"{m.group(1)}=[REDACTED_USER]")
     _sub(_HOME_USER_RE, None, "username", lambda m: m.group(0).replace(m.group(1), "[REDACTED_USER]"))
     _sub(_HASH_RE, "[REDACTED_HASH]", "hash")

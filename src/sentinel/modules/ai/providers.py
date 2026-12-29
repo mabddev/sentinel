@@ -28,7 +28,7 @@ class AIProviderConfig:
     consent_required: bool = True  # always require consent for external sends
     local_only: bool = False  # if True, never send data externally
     timeout: float = 15.0  # network timeout in seconds
-    max_prompt_chars: int = 8000  # bound prompt size for low-resource use
+    max_prompt_chars: int = 60_000
 
 
 @dataclass
@@ -48,7 +48,7 @@ class AIResponse:
 
 SYSTEM_GUARD = (
     "You are assisting a cybersecurity analyst reviewing locally imported evidence. "
-    "Only discuss the explicitly provided prompt and evidence references. "
+    "Base your answer only on the prompt and the evidence provided with it. "
     "Never invent evidence, event IDs, IP addresses, or findings. "
     "Frame all conclusions as hypotheses for human verification, never as confirmed facts. "
     "Do not suggest commands that modify systems or exfiltrate data."
@@ -78,6 +78,10 @@ class AIProvider:
     def get_models(self) -> list[str]:
         """Return a list of available model names."""
         return []
+
+    def fetch_models(self, timeout: float = 15.0) -> list[str]:
+        """Ask the provider which models can be used."""
+        return self.get_models()
 
     def generate(
         self,

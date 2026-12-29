@@ -36,6 +36,7 @@ from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import NoticeBanner, PageHeader
+from sentinel.modules.detection.service import DetectionService, scan_note
 from sentinel.modules.logs.importer import LogImporter
 from sentinel.modules.logs.preset import build_default_registry
 
@@ -99,8 +100,16 @@ class LogViewer(QWidget):
     status_message = Signal(str)
     data_changed = Signal()
 
-    def __init__(self, db_path, job_manager: Optional[JobManager] = None, parent=None):
+    def __init__(
+        self,
+        db_path,
+        job_manager: Optional[JobManager] = None,
+        parent=None,
+        *,
+        detection: Optional[DetectionService] = None,
+    ):
         super().__init__(parent)
+        self._detection = detection
         self._db_path = Path(db_path)
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
         self._registry = build_default_registry()
@@ -222,6 +231,11 @@ class LogViewer(QWidget):
         parser_name = self.parser_combo.currentData() or None
         self.import_file(Path(file_path), parser_name=parser_name)
 
+    @property
+    def current_task(self) -> str:
+        """Describe the background work in progress, if any."""
+        return "importing a log file" if self._import_job_id else ""
+
     def import_file(self, file_path: Path, parser_name: Optional[str] = None) -> str:
         """Queue a read-only log import on the background job manager."""
         self.import_btn.setEnabled(False)
@@ -229,7 +243,8 @@ class LogViewer(QWidget):
 
         def _do_import(cancel=None):
             importer = LogImporter(self._registry, self._db_path)
-            return importer.import_file(file_path, parser_name=parser_name, cancel=cancel)
+            evidence = importer.import_file(file_path, parser_name=parser_name, cancel=cancel)
+            return evidence, scan_note(self._detection, lambda d: d.scan_logs(evidence.id, cancel=cancel))
 
         self._import_job_id = self._job_manager.submit(_do_import)
         return self._import_job_id
@@ -239,10 +254,11 @@ class LogViewer(QWidget):
             return
         self._import_job_id = None
         self.import_btn.setEnabled(True)
+        result, detections = result
         short_hash = result.file_hash[:12] if result.file_hash else ""
         msg = (
             f"Imported {Path(result.file_path).name}: {result.record_count} events "
-            f"(parser: {result.parser_name}, SHA-256: {short_hash}…, status: {result.status})."
+            f"(parser: {result.parser_name}, SHA-256: {short_hash}…, status: {result.status}).{detections}"
         )
         kind = "ok" if result.status == "imported" else "warn"
         self.banner.set_notice(msg, kind=kind)

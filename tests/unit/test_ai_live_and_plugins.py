@@ -131,6 +131,7 @@ def test_openai_handles_transport_error(monkeypatch):
             name="OpenAI",
             base_url="https://example.test/v1",
             api_key_env="SENTINEL_TEST_OPENAI_KEY",
+            model="test-model",
         )
     )
     with patch(
@@ -267,7 +268,7 @@ def test_ai_panel_applies_in_memory_config_and_scans_plugins(qapp, tmp_path):
     panel = AIAssistantPanel(plugins_dir=plugins)
     try:
         panel.base_url_edit.setText("http://localhost:11434")
-        panel.model_edit.setText("llama3.2")
+        panel.model_combo.setEditText("llama3.2")
         panel._apply_config()
         provider = panel._current_provider()
         assert provider.config.base_url == "http://localhost:11434"

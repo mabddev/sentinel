@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel"
-version = "0.1.0"
+version = "0.2.0"
 description = "Offline-first desktop cybersecurity analysis, investigation, and configuration platform."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -25,6 +25,10 @@ Issues = "https://github.com/mabddev/sentinel/issues"
 [project.scripts]
 sentinel = "sentinel.app:main"
 
+# Starts without a console window; the Windows Start menu entry uses this.
+[project.gui-scripts]
+sentinel-gui = "sentinel.app:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
@@ -36,4 +40,4 @@ where = ["src"]
 include = ["sentinel*"]
 
 [tool.setuptools.package-data]
-sentinel = ["py.typed"]
+sentinel = ["py.typed", "gui/assets/*"]

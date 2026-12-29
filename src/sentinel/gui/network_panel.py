@@ -2,7 +2,7 @@
 
 Uses the built-in streaming :class:`~sentinel.modules.network.PcapParser` on a
 background thread to inspect PCAP/PCAPNG captures without requiring Scapy or
-TShark.  Also provides an IP/domain indicator extractor backed by
+TShark, and scans them for suspicious activity.  Also provides an IP/domain indicator extractor backed by
 :mod:`sentinel.modules.network.extraction`.
 """
 
@@ -34,10 +34,13 @@ from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader
+from sentinel.modules.detection.service import DetectionService, scan_note
 from sentinel.modules.network.extraction import extract_domains, extract_ips
 from sentinel.modules.network.pcap_parser import PcapParseResult, PcapParser
 
 log = get_logger(__name__)
+
+MAX_ROWS = 2000  # shown per table; every record is still scanned and saved
 
 
 class NetworkPanel(QWidget):
@@ -45,14 +48,23 @@ class NetworkPanel(QWidget):
 
     data_changed = Signal()
 
-    def __init__(self, db_path: Path, job_manager: Optional[JobManager] = None, parent=None):
+    def __init__(
+        self,
+        db_path: Path,
+        job_manager: Optional[JobManager] = None,
+        parent=None,
+        *,
+        detection: Optional[DetectionService] = None,
+    ):
         super().__init__(parent)
+        self._detection = detection
         self._db_path = Path(db_path)
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
         self._parser = PcapParser()
         self._active_job_id: Optional[str] = None
         self._job_manager.job_completed.connect(self._on_job_completed)
         self._job_manager.job_failed.connect(self._on_job_failed)
+        self._job_manager.job_cancelled.connect(self._on_job_cancelled)
         self._setup_ui()
         self._load_saved_captures()
 
@@ -75,12 +87,9 @@ class NetworkPanel(QWidget):
         header.add_action(self.cancel_btn)
         root.addWidget(header)
 
-        scapy_note = (
-            "Optional Scapy detected."
-            if self._parser._scapy_available
-            else "Using built-in stdlib PCAP parser (Scapy/TShark optional, not required)."
+        self.banner = NoticeBanner(
+            "Captures are read on this computer with a built-in parser; no other tool is needed.", kind="info"
         )
-        self.banner = NoticeBanner(scapy_note, kind="info")
         root.addWidget(self.banner)
 
         # Summary metrics
@@ -105,6 +114,10 @@ class NetworkPanel(QWidget):
         # DNS queries
         self.dns_table = self._make_table(["Timestamp", "Query name", "Type", "Source IP", "Dest IP"])
         self.tabs.addTab(self.dns_table, "DNS queries")
+
+        # Web requests and TLS server names
+        self.web_table = self._make_table(["Timestamp", "Kind", "Source IP", "Dest IP", "Host", "Request", "User agent"])
+        self.tabs.addTab(self.web_table, "Web and TLS")
 
         # Packets (capped display for low-resource safety)
         self.pkt_table = self._make_table(["Timestamp", "Source IP", "Dest IP", "Protocol", "Length", "DNS"])
@@ -157,6 +170,10 @@ class NetworkPanel(QWidget):
         self._db_path = Path(db_path)
         self._load_saved_captures()
 
+    def refresh(self) -> None:
+        """Reload the list of saved captures."""
+        self._load_saved_captures()
+
     def _open_capture_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -168,6 +185,11 @@ class NetworkPanel(QWidget):
             return
         self.parse_capture(Path(path))
 
+    @property
+    def current_task(self) -> str:
+        """Describe the background work in progress, if any."""
+        return "reading a capture" if self._active_job_id else ""
+
     def parse_capture(self, file_path: Path) -> str:
         self.open_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -177,7 +199,11 @@ class NetworkPanel(QWidget):
             result = self._parser.parse(file_path, cancel=cancel)
             file_hash = sha256_file(file_path) if file_path.is_file() else ""
             file_size = file_path.stat().st_size if file_path.is_file() else 0
-            return (str(file_path), file_hash, file_size, result)
+            note = scan_note(
+                self._detection if file_hash else None,
+                lambda d: d.scan_capture(result, str(file_path), file_hash, cancel=cancel),
+            )
+            return str(file_path), file_hash, file_size, result, note
 
         self._active_job_id = self._job_manager.submit(_work)
         return self._active_job_id
@@ -194,7 +220,7 @@ class NetworkPanel(QWidget):
         self.open_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
 
-        file_path, file_hash, file_size, result = payload
+        file_path, file_hash, file_size, result, note = payload
         self._display_result(result)
         self._persist_capture(file_path, file_hash, file_size, result)
         self._load_saved_captures()
@@ -204,7 +230,7 @@ class NetworkPanel(QWidget):
         self.banner.set_notice(
             f"Parsed {Path(file_path).name} ({result.format_detected}): "
             f"{result.packet_count} packets, {len(result.conversations)} conversations, "
-            f"{len(result.dns_queries)} DNS queries.{diag}",
+            f"{len(result.dns_queries)} DNS queries.{note}{diag}",
             kind=kind,
         )
         self.data_changed.emit()
@@ -217,13 +243,20 @@ class NetworkPanel(QWidget):
         self.cancel_btn.setEnabled(False)
         self.banner.set_notice(f"Capture parsing failed: {error}", kind="danger")
 
+    def _on_job_cancelled(self, job_id: str) -> None:
+        if job_id == self._active_job_id:
+            self._active_job_id = None
+            self.open_btn.setEnabled(True)
+            self.cancel_btn.setEnabled(False)
+            self.banner.set_notice("Cancelled. Nothing was saved.", kind="warn")
+
     def _display_result(self, result: PcapParseResult) -> None:
         self.tile_packets.set_value(result.packet_count)
         self.tile_convs.set_value(len(result.conversations))
         self.tile_dns.set_value(len(result.dns_queries))
         self.tile_ips.set_value(len(result.unique_ips))
 
-        convs = list(result.conversations.values())
+        convs = sorted(result.conversations.values(), key=lambda c: -c["byte_count"])[:MAX_ROWS]
         self.conv_table.setRowCount(len(convs))
         for r, c in enumerate(convs):
             vals = [
@@ -240,8 +273,15 @@ class NetworkPanel(QWidget):
             for col, v in enumerate(vals):
                 self.conv_table.setItem(r, col, QTableWidgetItem(v))
 
-        self.dns_table.setRowCount(len(result.dns_queries))
-        for r, d in enumerate(result.dns_queries):
+        web = result.http_requests[:MAX_ROWS]
+        self.web_table.setRowCount(len(web))
+        for r, w in enumerate(web):
+            for col, key in enumerate(("timestamp", "kind", "src_ip", "dst_ip", "host", "request", "user_agent")):
+                self.web_table.setItem(r, col, QTableWidgetItem(w.get(key) or ""))
+
+        dns = result.dns_queries[:MAX_ROWS]
+        self.dns_table.setRowCount(len(dns))
+        for r, d in enumerate(dns):
             vals = [
                 d.get("timestamp") or "",
                 d.get("query_name") or "",
@@ -252,7 +292,7 @@ class NetworkPanel(QWidget):
             for col, v in enumerate(vals):
                 self.dns_table.setItem(r, col, QTableWidgetItem(v))
 
-        display_packets = result.packets[:2000]
+        display_packets = result.packets[:MAX_ROWS]
         self.pkt_table.setRowCount(len(display_packets))
         for r, p in enumerate(display_packets):
             vals = [

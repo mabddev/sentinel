@@ -13,7 +13,8 @@ Per project specification section 13:
 - Show which evidence was supplied; require consent before sending data
   externally; offer redaction and local-only modes
 
-Initial providers: OpenAI-compatible API, local Ollama.
+Providers: OpenAI and compatible services, Google Gemini, Anthropic Claude,
+Groq, Mistral, DeepSeek, OpenRouter, and local Ollama or LM Studio.
 """
 
 from sentinel.modules.ai.providers import AIProvider, AIProviderConfig, AIResponse

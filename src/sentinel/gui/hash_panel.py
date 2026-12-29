@@ -223,6 +223,11 @@ class HashPanel(QWidget):
                 self.id_table.setItem(row, 2, QTableWidgetItem("Yes" if res.is_ambiguous else "No"))
                 self.id_table.setItem(row, 3, QTableWidgetItem(", ".join(res.candidates)))
 
+    @property
+    def current_task(self) -> str:
+        """Describe the background work in progress, if any."""
+        return "auditing a hash" if self._active_job_id else ""
+
     def _start_audit(self) -> None:
         if not self.auth_cb.isChecked():
             QMessageBox.warning(

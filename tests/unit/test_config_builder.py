@@ -84,7 +84,7 @@ def test_ufw_backup_and_apply(tmp_path):
     backup = gen.apply(target, config)
     assert backup is not None
     assert backup.is_file()
-    assert target.read_text() == config.content
+    assert target.read_bytes() == config.content.encode("utf-8")
 
     # Verify backup contains old content
     assert backup.read_text() == "existing content\n"
@@ -96,7 +96,7 @@ def test_ufw_apply_no_existing_file(tmp_path):
     target = tmp_path / "new.conf"
     backup = gen.apply(target, config)
     assert backup is None  # no existing file to back up
-    assert target.read_text() == config.content
+    assert target.read_bytes() == config.content.encode("utf-8")
 
 
 # ------------------------------------------------------------------ #

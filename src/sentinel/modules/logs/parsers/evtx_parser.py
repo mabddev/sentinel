@@ -24,6 +24,12 @@ _NS = {
 }
 
 
+def _clean_ip(value: Optional[str]) -> Optional[str]:
+    """Windows writes "-" when a logon has no network address."""
+    value = (value or "").strip()
+    return value[7:] if value.startswith("::ffff:") else (value if value not in ("", "-") else None)
+
+
 class EvtxParser(BaseParser):
     name = "windows.evtx"
     version = "1.0"
@@ -148,8 +154,8 @@ class EvtxParser(BaseParser):
             event_type=None,
             event_id=event_id,
             severity=None,
-            source_ip=data_fields.get("SourceIpAddress") or data_fields.get("SourceAddress"),
-            destination_ip=data_fields.get("DestinationIpAddress") or data_fields.get("DestinationAddress"),
+            source_ip=_clean_ip(data_fields.get("IpAddress")) or data_fields.get("SourceIp") or data_fields.get("SourceIpAddress") or data_fields.get("SourceAddress"),
+            destination_ip=data_fields.get("DestinationIp") or data_fields.get("DestinationIpAddress") or data_fields.get("DestinationAddress"),
             username=data_fields.get("TargetUserName") or data_fields.get("SubjectUserName"),
             hostname=hostname,
             message=data_fields.get("Message") or "",

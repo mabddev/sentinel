@@ -31,7 +31,7 @@ class ZeekAdapter(BaseAdapter):
     version_args = ("-v",)
     fields = (
         AdapterField("capture_file", "PCAP file", "file", required=True),
-        AdapterField("output_dir", "Log output directory", "file", required=True,
+        AdapterField("output_dir", "Log output directory", "directory", required=True,
                      help_text="Zeek writes log files here; directory must already exist"),
     )
 

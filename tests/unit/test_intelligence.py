@@ -100,7 +100,9 @@ def test_classify_indicator_safety():
     assert classify_indicator("198.51.100.5") == ("ip_addresses", "198.51.100.5")
     assert classify_indicator("bad.example.test") == ("domains", "bad.example.test")
     assert classify_indicator("a" * 64) == ("files", "a" * 64)
-    assert classify_indicator("http://example.test") is None
+    assert classify_indicator("http://Example.test/A?b=c") == ("urls", "http://Example.test/A?b=c")
+    assert classify_indicator("http://") is None
+    assert classify_indicator("http://example.test/a b") is None
     assert classify_indicator("1.2.3.4; rm -rf /") is None
 
 

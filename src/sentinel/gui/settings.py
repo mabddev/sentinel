@@ -62,7 +62,7 @@ class SettingsPanel(QWidget):
 
         self.notice = NoticeBanner(
             "API keys and credentials are never written to settings.json. "
-            "Configure hosted AI keys via environment variables.",
+            "Keys typed into the app are forgotten when it closes; use environment variables to keep them.",
             kind="info",
         )
         layout.addWidget(self.notice)
@@ -84,7 +84,7 @@ class SettingsPanel(QWidget):
         perf_layout.addRow("Max concurrent jobs:", self.max_jobs_spin)
 
         # --- Display group ------------------------------------------- #
-        display = QGroupBox("Display & logging")
+        display = QGroupBox("Display and logging")
         display_layout = QFormLayout(display)
         display_layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
@@ -96,10 +96,22 @@ class SettingsPanel(QWidget):
         self.log_level_combo.addItems(["DEBUG", "INFO", "WARNING", "ERROR"])
         display_layout.addRow("Log level:", self.log_level_combo)
 
+        # --- Detection group ----------------------------------------- #
+        detection = QGroupBox("Detection")
+        detection_layout = QFormLayout(detection)
+        detection_layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.auto_detect_cb = QCheckBox("Scan logs and captures as soon as they are opened")
+        detection_layout.addRow(self.auto_detect_cb)
+        self.sensitivity_combo = QComboBox()
+        self.sensitivity_combo.addItem("Low: fewer alerts", "low")
+        self.sensitivity_combo.addItem("Normal", "normal")
+        self.sensitivity_combo.addItem("High: more alerts, more false alarms", "high")
+        detection_layout.addRow("Sensitivity:", self.sensitivity_combo)
+
         # --- Storage group ------------------------------------------- #
         storage = QGroupBox("Local storage")
         storage_layout = QFormLayout(storage)
-        storage_layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        storage_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
         db_row = QHBoxLayout()
         self.db_path_edit = QLineEdit()
@@ -134,6 +146,7 @@ class SettingsPanel(QWidget):
 
         layout.addWidget(perf)
         layout.addWidget(display)
+        layout.addWidget(detection)
         layout.addWidget(storage)
         layout.addStretch(1)
         layout.addLayout(btn_layout)
@@ -158,6 +171,8 @@ class SettingsPanel(QWidget):
         idx = self.log_level_combo.findText(s.log_level)
         if idx >= 0:
             self.log_level_combo.setCurrentIndex(idx)
+        self.auto_detect_cb.setChecked(s.auto_detect)
+        self.sensitivity_combo.setCurrentIndex(max(0, self.sensitivity_combo.findData(s.detection_sensitivity)))
         self.db_path_edit.setText(s.database_path or "")
         effective = s.database_path or str(default_db_path())
         self.effective_db_label.setText(effective)
@@ -169,6 +184,8 @@ class SettingsPanel(QWidget):
         s.max_concurrent_jobs = self.max_jobs_spin.value()
         s.theme = self.theme_combo.currentText()
         s.log_level = self.log_level_combo.currentText()
+        s.auto_detect = self.auto_detect_cb.isChecked()
+        s.detection_sensitivity = self.sensitivity_combo.currentData()
         s.database_path = self.db_path_edit.text().strip()
         try:
             self._config.save()
@@ -176,7 +193,7 @@ class SettingsPanel(QWidget):
             setup_logging(level=level)
             self.effective_db_label.setText(s.database_path or str(default_db_path()))
             self.feedback_label.setText("Saved changes. Theme and log level applied immediately.")
-            log.info("Settings applied: %s", s)
+            log.info("Settings applied")
         except Exception as exc:
             log.exception("Failed to persist settings")
             self.feedback_label.setText(f"Could not save settings: {exc}")
