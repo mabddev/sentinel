@@ -155,7 +155,7 @@ class MainWindow(QMainWindow):
         self.threat_intel_panel = ThreatIntelPanel(db_path)
         self.config_builder_panel = ConfigBuilderPanel()
         self.tool_center_panel = ToolCenterPanel(job_manager=self.job_manager)
-        self.ai_panel = AIAssistantPanel()
+        self.ai_panel = AIAssistantPanel(job_manager=self.job_manager)
         self.settings_panel = SettingsPanel(self._config)
 
         self._add_page("dashboard", self.dashboard)

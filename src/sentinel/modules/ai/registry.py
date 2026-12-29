@@ -47,6 +47,33 @@ class AIProviderRegistry:
     def active(self) -> Optional[AIProvider]:
         return self._active
 
+    def configure_provider(
+        self,
+        provider_id: str,
+        *,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        api_key_env: Optional[str] = None,
+    ) -> bool:
+        """Update a registered provider's in-memory configuration.
+
+        Settings are never written to ``settings.json``; API keys are always
+        read from the named environment variable at request time.
+        """
+        provider = self._providers.get(provider_id)
+        if provider is None or provider.config is None:
+            return False
+        if base_url is not None:
+            provider.config.base_url = base_url.strip() or None
+            ollama_base = getattr(provider, "_base_url", None)
+            if ollama_base is not None:
+                provider._base_url = provider.config.base_url or "http://localhost:11434"
+        if model is not None:
+            provider.config.model = model.strip() or None
+        if api_key_env is not None and provider.config.api_key_env is not None:
+            provider.config.api_key_env = api_key_env.strip() or provider.config.api_key_env
+        return True
+
 
 def build_default_registry() -> AIProviderRegistry:
     """Return an AI provider registry with built-in providers registered.

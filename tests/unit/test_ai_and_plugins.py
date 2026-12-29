@@ -78,19 +78,18 @@ def test_openai_provider_requires_consent():
     assert resp.text == ""
 
 
-def test_openai_provider_with_consent():
+def test_openai_provider_with_consent_but_missing_key():
     cfg = AIProviderConfig(
         provider_id="openai-compatible",
         name="OpenAI",
         base_url="https://api.openai.com/v1",
-        api_key_env="SENTINEL_OPENAI_KEY",
+        api_key_env="SENTINEL_NONEXISTENT_KEY_XYZ",
         model="gpt-3.5-turbo",
     )
     provider = OpenAICompatibleProvider(cfg)
     resp = provider.generate("explain this finding", consent=True, evidence_references=["ev:1"])
-    assert resp.consent_obtained is True
-    assert "not verified security evidence" in resp.text
-    assert resp.is_hypothesis is True
+    assert resp.consent_obtained is False
+    assert resp.error and "not configured" in resp.error.lower()
     assert "ev:1" in resp.evidence_references
 
 

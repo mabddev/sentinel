@@ -37,7 +37,7 @@ from sentinel.core.job_manager import JobManager
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import NoticeBanner, PageHeader
 from sentinel.modules.adapters.base import AdapterField, AdapterResult
-from sentinel.modules.adapters.registry import build_default_registry
+from sentinel.modules.adapters.registry import build_default_registry, get_cached_registry
 
 _FILE_FILTERS = "All files (*)"
 
@@ -48,7 +48,7 @@ class ToolCenterPanel(QWidget):
     def __init__(self, job_manager: Optional[JobManager] = None, parent=None):
         super().__init__(parent)
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
-        self._registry = build_default_registry()
+        self._registry = get_cached_registry()
         self._active_job_id: Optional[str] = None
         self._field_widgets: dict[str, QWidget] = {}
         self._job_manager.job_completed.connect(self._on_job_completed)

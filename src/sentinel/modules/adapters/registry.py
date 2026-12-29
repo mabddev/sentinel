@@ -84,3 +84,15 @@ def build_default_registry() -> AdapterRegistry:
         registry.register(adapter_cls())
 
     return registry
+
+
+_SHARED_REGISTRY: AdapterRegistry | None = None
+
+
+def get_cached_registry() -> AdapterRegistry:
+    """Return a lazily built process-wide registry to avoid repeated
+    version-detection subprocesses during GUI startup."""
+    global _SHARED_REGISTRY
+    if _SHARED_REGISTRY is None:
+        _SHARED_REGISTRY = build_default_registry()
+    return _SHARED_REGISTRY

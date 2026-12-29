@@ -120,3 +120,22 @@ def build_default_registry() -> PluginRegistry:
     """
     return PluginRegistry()
 
+
+from sentinel.modules.plugins.discovery import (  # noqa: E402
+    DiscoveryResult,
+    discover_plugins,
+    parse_manifest,
+    user_plugins_dir,
+)
+
+__all__ = [
+    "PluginManifest",
+    "PluginInfo",
+    "PluginRegistry",
+    "build_default_registry",
+    "DiscoveryResult",
+    "discover_plugins",
+    "parse_manifest",
+    "user_plugins_dir",
+]
+

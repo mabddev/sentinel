@@ -20,7 +20,7 @@ This document tracks factual progress against every milestone in
 | **4 — Tool Adapters & Hash Auditing** | Done (15 adapters) | Done (dynamic forms) | Complete |
 | **5 — Configuration Builder** | Done | Done | Complete |
 | **6 — Correlation & Reports** | Done (PDF falls back to HTML without ReportLab/wkhtmltopdf) | Done | Mostly complete |
-| **7 — AI & Plugin Ecosystem** | Partial (live API calls stubbed; plugin loader metadata-only) | Done | Partial |
+| **7 — AI & Plugin Ecosystem** | Done (live HTTP calls, redaction, safe manifest discovery; plugin execution intentionally metadata-only) | Done | Complete |
 | **Packaging & Installers** | Done (`install.sh`, `install.ps1`, `install.bat`, `pyproject.toml`) | — | Linux verified; Windows/macOS scripts pending runtime test |
 
 ---
@@ -57,11 +57,8 @@ This document tracks factual progress against every milestone in
 
 ### Milestone 7 — AI and Plugin Ecosystem
 - **Done:** `AIProvider`, `AIProviderConfig`, `AIResponse`, `AIProviderRegistry`, `OpenAICompatibleProvider`, `OllamaProvider` (local-only flag + `/api/tags` check), consent & redaction flags; `PluginManifest`, `PluginInfo`, `PluginRegistry` with approval gating for `system_access`/`network`/`admin`/`root`; **AI Assistant & Plugins UI**.
-- **Left:**
-  - **Live LLM completion calls** in `OpenAICompatibleProvider.generate()` and `OllamaProvider.generate()` (currently both return placeholder hypothesis text).
-  - Real redaction utility (IPs/usernames/secrets/tokens) before sending prompt context.
-  - Plugin discovery & safe manifest loading from a user plugins directory (with compatibility version checks and documented third-party plugin security guide).
-  - In-UI API endpoint / model / env-var configuration for AI providers (using OS keyring or env vars, never `settings.json`).
+- **Done (follow-up):** Live bounded HTTP JSON completion calls for OpenAI-compatible (`/chat/completions`) and local Ollama (`/api/chat`); `redact_sensitive_text` for IPs, emails, secrets, keys, usernames, and hashes with non-leaking summaries; consent gate before any request; local-only loopback guard for Ollama; provider configuration (endpoint/model/env-var) in the UI stored in memory only; AI generation moved off the GUI thread via `JobManager`; manifest-only plugin discovery from the user plugins directory with schema, size, platform, and compatibility validation plus permission approval gating. No third-party plugin code is imported or executed.
+- **Left:** OS keyring integration for API credentials (current design uses env vars only, as permitted by spec section 15); optional provider-specific model listing UI; documented third-party plugin developer guide.
 
 ### Packaging, Distribution & QA
 - **Done:** `pyproject.toml` console script (`sentinel`), `python -m sentinel`, `--version`/`--help`, POSIX `install.sh` (verified on Linux), Windows `install.ps1` + `install.bat`, GitHub Actions CI matrix, issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`.

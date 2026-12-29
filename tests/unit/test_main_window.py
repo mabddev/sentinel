@@ -201,7 +201,7 @@ def test_threat_intel_panel_import_and_match(qapp, tmp_path):
         _cleanup(qapp, panel)
 
 
-def test_ai_panel_enforces_consent(qapp):
+def test_ai_panel_enforces_consent(qapp, qtbot):
     from sentinel.gui.ai_panel import AIAssistantPanel
 
     panel = AIAssistantPanel()
@@ -213,6 +213,9 @@ def test_ai_panel_enforces_consent(qapp):
 
         panel.consent_cb.setChecked(True)
         panel._send_prompt()
-        assert "Hypothesis: True" in panel.response_edit.toPlainText()
+        qtbot.waitUntil(
+            lambda: "Provider not configured" in panel.response_edit.toPlainText(),
+            timeout=5000,
+        )
     finally:
         _cleanup(qapp, panel)

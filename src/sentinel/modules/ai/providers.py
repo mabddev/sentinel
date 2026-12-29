@@ -27,6 +27,8 @@ class AIProviderConfig:
     enabled: bool = False
     consent_required: bool = True  # always require consent for external sends
     local_only: bool = False  # if True, never send data externally
+    timeout: float = 15.0  # network timeout in seconds
+    max_prompt_chars: int = 8000  # bound prompt size for low-resource use
 
 
 @dataclass
@@ -40,6 +42,17 @@ class AIResponse:
     is_hypothesis: bool = False  # True if output is suggestive, not confirmed
     consent_obtained: bool = False
     redacted: bool = False
+    redaction_summary: list[str] = field(default_factory=list)
+    error: Optional[str] = None  # setup or transport error, if any
+
+
+SYSTEM_GUARD = (
+    "You are assisting a cybersecurity analyst reviewing locally imported evidence. "
+    "Only discuss the explicitly provided prompt and evidence references. "
+    "Never invent evidence, event IDs, IP addresses, or findings. "
+    "Frame all conclusions as hypotheses for human verification, never as confirmed facts. "
+    "Do not suggest commands that modify systems or exfiltrate data."
+)
 
 
 class AIProvider:

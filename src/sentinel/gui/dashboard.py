@@ -28,7 +28,7 @@ from sentinel import __version__
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader
-from sentinel.modules.adapters.registry import build_default_registry as build_adapter_registry
+from sentinel.modules.adapters.registry import get_cached_registry
 
 log = get_logger(__name__)
 
@@ -171,7 +171,7 @@ class Dashboard(QWidget):
         self.tile_matches.set_value(counts["ioc_matches"])
 
     def _refresh_tools(self) -> None:
-        registry = build_adapter_registry()
+        registry = get_cached_registry()
         adapters = registry.list_adapters()
         self.tools_table.setRowCount(len(adapters))
         for row, adapter in enumerate(adapters):
