@@ -22,15 +22,19 @@ def find_executable(name: str) -> Optional[str]:
     return path
 
 
-def get_tool_version(argv: list[str]) -> Optional[str]:
+def get_tool_version(argv: list[str], timeout: float = 2.0) -> Optional[str]:
     """Run ``argv`` (typically ``[tool, "--version"]``) and return the
-    version string from stdout, or None if it cannot be determined."""
+    version string from stdout, or None if it cannot be determined.
+
+    Uses a short timeout to keep optional-tool detection low-resource and
+    avoid blocking the GUI thread on a misbehaving executable.
+    """
     try:
         result = subprocess.run(
             argv,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=timeout,
         )
         output = (result.stdout or "").strip()
         if output:

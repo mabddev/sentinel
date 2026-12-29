@@ -1,8 +1,9 @@
 """Tool Center GUI panel for SENTINEL.
 
-Displays availability, version, and capabilities for registered CLI tool
-adapters (Hashcat, Nmap, TShark), previews exact argument lists (no shell
-interpolation), and runs adapters asynchronously via :class:`JobManager`.
+Displays availability, version, and capabilities for all registered CLI tool
+adapters, generates validated forms from each adapter's declarative field
+specification, previews exact argument lists (no shell interpolation), and
+runs adapters asynchronously via :class:`JobManager`.
 """
 
 from __future__ import annotations
@@ -35,8 +36,10 @@ from PySide6.QtWidgets import (
 from sentinel.core.job_manager import JobManager
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import NoticeBanner, PageHeader
-from sentinel.modules.adapters.base import AdapterResult
+from sentinel.modules.adapters.base import AdapterField, AdapterResult
 from sentinel.modules.adapters.registry import build_default_registry
+
+_FILE_FILTERS = "All files (*)"
 
 
 class ToolCenterPanel(QWidget):
@@ -47,6 +50,7 @@ class ToolCenterPanel(QWidget):
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
         self._registry = build_default_registry()
         self._active_job_id: Optional[str] = None
+        self._field_widgets: dict[str, QWidget] = {}
         self._job_manager.job_completed.connect(self._on_job_completed)
         self._job_manager.job_failed.connect(self._on_job_failed)
         self._job_manager.job_cancelled.connect(self._on_job_cancelled)
@@ -80,7 +84,7 @@ class ToolCenterPanel(QWidget):
         self.tools_table.verticalHeader().setVisible(False)
         self.tools_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.tools_table.setAlternatingRowColors(True)
-        self.tools_table.setMaximumHeight(130)
+        self.tools_table.setMaximumHeight(150)
         self.tools_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.tools_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tools_table.horizontalHeader().setStretchLastSection(True)
@@ -88,44 +92,12 @@ class ToolCenterPanel(QWidget):
 
         # Adapter execution form
         run_box = QGroupBox("Run adapter")
-        form = QFormLayout(run_box)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.form = QFormLayout(run_box)
+        self.form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
         self.adapter_combo = QComboBox()
-        self.adapter_combo.addItem("nmap — Network scanner (requires auth & scope)", "nmap")
-        self.adapter_combo.addItem("tshark — Packet capture analyzer", "tshark")
-        self.adapter_combo.addItem("hashcat — Password hash auditor (requires auth)", "hashcat")
-        self.adapter_combo.currentIndexChanged.connect(self._update_form_visibility)
-        form.addRow("Adapter:", self.adapter_combo)
-
-        self.target_edit = QLineEdit()
-        self.target_edit.setPlaceholderText("Target host/CIDR (nmap) or capture file (tshark)")
-        self.target_edit.textChanged.connect(self._update_cmd_preview)
-        self.browse_target_btn = QPushButton("Browse…")
-        self.browse_target_btn.clicked.connect(self._browse_primary)
-        t_row = QHBoxLayout()
-        t_row.addWidget(self.target_edit, stretch=1)
-        t_row.addWidget(self.browse_target_btn)
-        form.addRow("Target / input file:", t_row)
-
-        self.secondary_edit = QLineEdit()
-        self.secondary_edit.setPlaceholderText("Scope e.g. owned-assets (nmap), display filter (tshark), or wordlist (hashcat)")
-        self.secondary_edit.textChanged.connect(self._update_cmd_preview)
-        form.addRow("Scope / filter / wordlist:", self.secondary_edit)
-
-        self.timeout_spin = QSpinBox()
-        self.timeout_spin.setRange(5, 3600)
-        self.timeout_spin.setValue(60)
-        self.timeout_spin.setSuffix(" s")
-        form.addRow("Timeout:", self.timeout_spin)
-
-        self.auth_cb = QCheckBox("I confirm I am explicitly authorized for this target/input")
-        form.addRow(self.auth_cb)
-
-        self.cmd_preview = QLineEdit()
-        self.cmd_preview.setReadOnly(True)
-        self.cmd_preview.setFont(make_mono_font())
-        form.addRow("Command preview:", self.cmd_preview)
+        self.adapter_combo.currentIndexChanged.connect(self._rebuild_fields)
+        self.form.addRow("Adapter:", self.adapter_combo)
 
         root.addWidget(run_box)
 
@@ -158,51 +130,147 @@ class ToolCenterPanel(QWidget):
         self.output_tabs.addTab(self.raw_out, "Raw output")
         root.addWidget(self.output_tabs, stretch=1)
 
-        self._update_form_visibility()
-
+    # ------------------------------------------------------------------ #
+    # Tool discovery
+    # ------------------------------------------------------------------ #
     def refresh_tools(self) -> None:
+        previous = self.adapter_combo.currentData()
         self._registry = build_default_registry()
-        adapters = self._registry.list_adapters()
+        adapters = sorted(
+            self._registry.list_adapters(),
+            key=lambda a: (not a.is_available(), a.display_name.lower()),
+        )
         self.tools_table.setRowCount(len(adapters))
         for r, adapter in enumerate(adapters):
             info = adapter.info
-            self.tools_table.setItem(r, 0, QTableWidgetItem(info.executable))
+            self.tools_table.setItem(r, 0, QTableWidgetItem(f"{adapter.display_name} ({info.executable})"))
             self.tools_table.setItem(r, 1, QTableWidgetItem("Available" if info.available else "Unavailable"))
             self.tools_table.setItem(r, 2, QTableWidgetItem(info.version or "—"))
             self.tools_table.setItem(r, 3, QTableWidgetItem(", ".join(info.capabilities)))
-            self.tools_table.setItem(r, 4, QTableWidgetItem(info.error or "Ready"))
-        self._update_form_visibility()
+            self.tools_table.setItem(r, 4, QTableWidgetItem(info.error or adapter.description))
 
-    def _update_form_visibility(self) -> None:
+        self.adapter_combo.blockSignals(True)
+        self.adapter_combo.clear()
+        for adapter in adapters:
+            state = "available" if adapter.is_available() else "not installed"
+            self.adapter_combo.addItem(
+                f"{adapter.display_name} ({adapter.executable_name}) — {adapter.description} [{state}]",
+                adapter.executable_name,
+            )
+        self.adapter_combo.blockSignals(False)
+        idx = self.adapter_combo.findData(previous)
+        if idx >= 0:
+            self.adapter_combo.setCurrentIndex(idx)
+        else:
+            self.adapter_combo.setCurrentIndex(0)
+        self._rebuild_fields()
+
+    # ------------------------------------------------------------------ #
+    # Dynamic per-adapter forms
+    # ------------------------------------------------------------------ #
+    def _rebuild_fields(self) -> None:
+        while self.form.rowCount() > 1:
+            self.form.removeRow(self.form.rowCount() - 1)
+        self._field_widgets.clear()
+
         key = self.adapter_combo.currentData()
         adapter = self._registry.get_adapter(key)
-        self.run_btn.setEnabled(bool(adapter and adapter.is_available()))
+        if adapter is None:
+            return
+
+        for field in adapter.fields:
+            self._add_field_row(field)
+
+        if adapter.requires_authorization:
+            self.auth_cb = QCheckBox("I confirm I am explicitly authorized for this target/input")
+            self.form.addRow(self.auth_cb)
+            self.auth_cb.toggled.connect(self._update_cmd_preview)
+        else:
+            self.auth_cb = QCheckBox("")
+            self.auth_cb.setVisible(False)
+
+        self.timeout_spin = QSpinBox()
+        self.timeout_spin.setRange(5, 3600)
+        self.timeout_spin.setValue(60)
+        self.timeout_spin.setSuffix(" s")
+        self.form.addRow("Timeout:", self.timeout_spin)
+
+        self.cmd_preview = QLineEdit()
+        self.cmd_preview.setReadOnly(True)
+        self.cmd_preview.setFont(make_mono_font())
+        self.form.addRow("Command preview:", self.cmd_preview)
+
+        self.run_btn.setEnabled(adapter.is_available())
+        self.run_status.setText(
+            f"Selected: {adapter.display_name} — "
+            f"{'ready' if adapter.is_available() else 'tool not installed'}"
+        )
         self._update_cmd_preview()
 
-    def _browse_primary(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Select input file", "", "All files (*)")
+    def _add_field_row(self, field: AdapterField) -> None:
+        if field.kind == "integer":
+            widget = QSpinBox()
+            lo = field.minimum if field.minimum is not None else 0
+            hi = field.maximum if field.maximum is not None else 100000
+            widget.setRange(lo, hi)
+            if field.default and field.default.isdigit():
+                widget.setValue(int(field.default))
+            widget.valueChanged.connect(self._update_cmd_preview)
+            self.form.addRow(field.label + ":", widget)
+        elif field.kind == "choice":
+            widget = QComboBox()
+            widget.addItems(list(field.choices))
+            if field.default in field.choices:
+                widget.setCurrentText(field.default)
+            widget.currentTextChanged.connect(self._update_cmd_preview)
+            self.form.addRow(field.label + ":", widget)
+        else:
+            widget = QLineEdit()
+            widget.setPlaceholderText(field.placeholder)
+            if field.default:
+                widget.setText(field.default)
+            widget.textChanged.connect(self._update_cmd_preview)
+            if field.kind == "file":
+                browse = QPushButton("Browse…")
+                browse.clicked.connect(lambda _=False, w=widget: self._browse_field(w))
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(widget, stretch=1)
+                row.addWidget(browse)
+                self.form.addRow(field.label + ":", row)
+            else:
+                self.form.addRow(field.label + ":", widget)
+            if field.help_text:
+                widget.setToolTip(field.help_text)
+        self._field_widgets[field.key] = widget
+
+    def _browse_field(self, line_edit: QLineEdit) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select input file", "", _FILE_FILTERS)
         if path:
-            self.target_edit.setText(path)
+            line_edit.setText(path)
 
     def _build_config(self) -> dict:
         key = self.adapter_combo.currentData()
-        primary = self.target_edit.text().strip()
-        secondary = self.secondary_edit.text().strip()
-        auth = self.auth_cb.isChecked()
-        if key == "nmap":
-            return {"target": primary, "scope": secondary, "authorized": auth}
-        if key == "tshark":
-            cfg = {"capture_file": primary}
-            if secondary:
-                cfg["read_filter"] = secondary
+        adapter = self._registry.get_adapter(key)
+        cfg: dict = {"authorized": bool(self.auth_cb.isChecked())}
+        if adapter is None:
             return cfg
-        return {"hash_file": primary, "wordlist": secondary, "authorized": auth}
+        for field in adapter.fields:
+            widget = self._field_widgets.get(field.key)
+            if widget is None:
+                continue
+            if field.kind == "integer":
+                cfg[field.key] = int(widget.value())
+            elif field.kind == "choice":
+                cfg[field.key] = widget.currentText()
+            else:
+                cfg[field.key] = widget.text().strip()
+        return cfg
 
     def _update_cmd_preview(self) -> None:
         key = self.adapter_combo.currentData()
         adapter = self._registry.get_adapter(key)
-        if not adapter:
-            self.cmd_preview.clear()
+        if not adapter or not hasattr(self, "cmd_preview"):
             return
         try:
             argv = adapter.build_arguments(self._build_config())
@@ -221,6 +289,24 @@ class ToolCenterPanel(QWidget):
         if errors:
             QMessageBox.warning(self, "Invalid configuration", "\n".join(errors))
             return
+
+        argv = adapter.build_arguments(cfg)
+        if adapter.requires_authorization:
+            action = (
+                f"Adapter: {adapter.display_name}\n"
+                f"Command: {' '.join(shlex.quote(a) for a in argv)}\n\n"
+                "Only run this against targets and data you are authorized to test."
+            )
+            reply = QMessageBox.question(
+                self,
+                "Confirm active tool execution",
+                action,
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                self.run_status.setText("Cancelled before launch")
+                return
 
         timeout = float(self.timeout_spin.value())
         self.run_btn.setEnabled(False)
@@ -241,7 +327,7 @@ class ToolCenterPanel(QWidget):
         if job_id != self._active_job_id:
             return
         self._active_job_id = None
-        self._update_form_visibility()
+        self._rebuild_fields()
         self.cancel_btn.setEnabled(False)
         self.run_status.setText(f"{result.adapter_name}: {result.status.value} (exit {result.exit_code})")
         self.findings_out.setPlainText(json.dumps(result.findings, indent=2, default=str))
@@ -251,7 +337,7 @@ class ToolCenterPanel(QWidget):
         if job_id != self._active_job_id:
             return
         self._active_job_id = None
-        self._update_form_visibility()
+        self._rebuild_fields()
         self.cancel_btn.setEnabled(False)
         self.run_status.setText("Failed")
         self.raw_out.setPlainText(error)
@@ -260,6 +346,6 @@ class ToolCenterPanel(QWidget):
         if job_id != self._active_job_id:
             return
         self._active_job_id = None
-        self._update_form_visibility()
+        self._rebuild_fields()
         self.cancel_btn.setEnabled(False)
         self.run_status.setText("Cancelled")

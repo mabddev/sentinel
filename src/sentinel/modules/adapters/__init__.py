@@ -18,19 +18,22 @@ Per project specification section 11 (External CLI tool orchestration).
 """
 
 from sentinel.modules.adapters.base import (
+    AdapterField,
     BaseAdapter,
     AdapterInfo,
     AdapterResult,
     AdapterStatus,
     ToolNotAvailable,
 )
-from sentinel.modules.adapters.registry import AdapterRegistry
+from sentinel.modules.adapters.registry import AdapterRegistry, build_default_registry
 
 __all__ = [
+    "AdapterField",
     "BaseAdapter",
     "AdapterInfo",
     "AdapterResult",
     "AdapterStatus",
     "ToolNotAvailable",
     "AdapterRegistry",
+    "build_default_registry",
 ]

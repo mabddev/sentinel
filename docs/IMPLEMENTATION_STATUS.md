@@ -17,7 +17,7 @@ This document tracks factual progress against every milestone in
 | **1 — Foundation** | Done | Done | Complete |
 | **2 — Evidence & Log Foundation** | Done (EVTX optional) | Done | Complete (optional `python-evtx` needed for binary `.evtx`) |
 | **3 — Network & Intelligence** | Partial (no VirusTotal, no dedicated intel service module) | Done (offline) | Mostly complete |
-| **4 — Tool Adapters & Hash Auditing** | Done | Done | Complete |
+| **4 — Tool Adapters & Hash Auditing** | Done (15 adapters) | Done (dynamic forms) | Complete |
 | **5 — Configuration Builder** | Done | Done | Complete |
 | **6 — Correlation & Reports** | Done (PDF falls back to HTML without ReportLab/wkhtmltopdf) | Done | Mostly complete |
 | **7 — AI & Plugin Ecosystem** | Partial (live API calls stubbed; plugin loader metadata-only) | Done | Partial |
@@ -44,8 +44,8 @@ This document tracks factual progress against every milestone in
   - Optional **VirusTotal** enrichment adapter with explicit consent, API-key env var, caching, and rate limiting.
 
 ### Milestone 4 — Tool Adapters and Hash Auditing
-- **Done:** `BaseAdapter` contract (no shell interpolation, stdout/stderr separation, timeout, cancellation), executable detection & version check, `HashcatAdapter`, `NmapAdapter`, `TSharkAdapter`, `AdapterRegistry`; probabilistic `identify_hash` / `identify_hashes` with ambiguity reporting; `HashAuditWorkflow` with explicit authorization & default redaction; **Tool Center UI** and **Hash Intelligence UI**.
-- **Left:** Additional useful adapters (e.g., `john`, `yara`, `zeek`) if needed; live integration tests with mock executables exercising `run()`, timeout, cancellation, and error parsing; persisting tool run findings directly into the SQLite `findings` table from the UI.
+- **Done:** `BaseAdapter` contract (no shell interpolation, continuous pipe draining, stdout/stderr separation, timeout, cancellation, optional safe `cwd`), executable detection & per-tool version flags, `AdapterRegistry`; **15 adapters** (`HashcatAdapter`, `NmapAdapter`, `TSharkAdapter`, `JohnAdapter`, `YaraAdapter`, `ZeekAdapter`, `ClamscanAdapter`, `ExifToolAdapter`, `StringsAdapter`, `TcpdumpAdapter`, `JournalctlAdapter`, `BinwalkAdapter`, `OpenSSLAdapter`, `FileTypeAdapter`, `HashsumAdapter`); declarative `AdapterField` forms; probabilistic `identify_hash` / `identify_hashes` with ambiguity reporting; `HashAuditWorkflow` with explicit authorization & default redaction; **Tool Center UI** with dynamic validated forms, authorization confirmation, exact command preview, and async Run/Cancel; **Hash Intelligence UI**. Mock-executable integration tests cover `run()`, parsing, redaction, cancellation, and option-injection rejection.
+- **Left:** Persisting tool run findings directly into the SQLite `findings` table from the UI; live integration tests against real `yara`/`zeek`/`clamscan` installations (not present on the test host).
 
 ### Milestone 5 — Configuration Builder
 - **Done:** `ConfigGenerator` framework (`generate`, `validate`, `diff`, `backup`, `apply`, `compute_hash`), `UFWGenerator`, `NftablesGenerator` (UDP/TCP bug fixed), `FirewalldGenerator`, `WindowsFirewallGenerator`, `SSHConfigGenerator`; **Configuration Builder UI** with dynamic forms, preview, validation readout, unified diff, export, and backed-up apply behind explicit confirmation.

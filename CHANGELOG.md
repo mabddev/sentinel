@@ -5,6 +5,8 @@ All notable changes to SENTINEL are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Expanded CLI tool ecosystem from 3 to **15 adapters**: added `john`, `yara`, `zeek`, `clamscan`, `exiftool`, `strings`, `tcpdump` (offline read-only), `journalctl` (read-only), `binwalk` (signature-only), `openssl x509`, `file`, and `sha256sum`/`sha1sum`/`md5sum`.
+- Declarative `AdapterField` form specifications; Tool Center now builds validated forms dynamically for every adapter, shows authorization confirmation for active tools, and previews exact argv lists.
 - Native PySide6 GUI panels for all 10 navigation modules (no placeholder pages remaining):
   - **Dashboard** with live SQLite counts, quick actions, and optional CLI tool readiness.
   - **Log Analyzer** with background read-only import, parser override, and Evidence provenance tab.
@@ -21,6 +23,9 @@ All notable changes to SENTINEL are documented in this file.
 - GitHub Actions CI matrix (Linux, macOS, Windows), issue/PR templates, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/IMPLEMENTATION_STATUS.md`.
 
 ### Fixed
+- `TSharkAdapter` no longer repeats `-T fields` per field; version detection now uses per-tool flags with a short timeout to avoid blocking the GUI thread.
+- `BaseAdapter.run` drains stdout/stderr continuously to avoid pipe-buffer deadlocks and supports an explicit safe working directory.
+- `NmapAdapter` now restricts scan types to non-evasive options and validates target/ports.
 - `MainWindow` now honors `config.settings.database_path`.
 - `LogViewer` non-destructive search filtering, missing `destination_ip` column, and startup error handling.
 - `NftablesGenerator` using the parsed protocol instead of hardcoding `tcp`.

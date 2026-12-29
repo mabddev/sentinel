@@ -58,23 +58,56 @@ class ToolNotAvailable(Exception):
     """Raised when a required tool executable is not installed."""
 
 
+@dataclass(frozen=True)
+class AdapterField:
+    """Declarative form field describing an adapter's config inputs.
+
+    Used by the Tool Center to build validated forms for any registered
+    adapter without hardcoded per-tool logic.
+    """
+
+    key: str
+    label: str
+    kind: str = "text"  # "text", "file", "integer", "choice"
+    placeholder: str = ""
+    default: str = ""
+    choices: tuple[str, ...] = ()
+    minimum: int | None = None
+    maximum: int | None = None
+    required: bool = False
+    help_text: str = ""
+
+
 class BaseAdapter:
     """Base class for all SENTINEL tool adapters.
 
     Subclasses must implement:
     - ``executable_name`` (class attribute)
-    - ``check_available()``
-    - ``get_version()``
     - ``build_arguments()``
     - ``parse_output()``
 
     Subclasses may override:
+    - ``validate_config()`` for input validation
+    - ``fields`` / ``version_args`` / ``requires_authorization``
     - ``run()`` if custom process handling is needed
     """
 
     executable_name: str = ""  # e.g. "hashcat"
     version: str = "1.0"
     capabilities: list[str] = []
+    version_args: tuple[str, ...] = ("--version",)
+    requires_authorization: bool = False
+    fields: tuple[AdapterField, ...] = ()
+
+    @property
+    def display_name(self) -> str:
+        """Human-readable tool name for menus and headers."""
+        return self.executable_name
+
+    @property
+    def description(self) -> str:
+        """Short description of what the adapter does."""
+        return ", ".join(self.capabilities) or "External CLI tool"
 
     def __init__(self):
         self._info = AdapterInfo(
@@ -102,11 +135,14 @@ class BaseAdapter:
             return
 
         self._info.available = True
-        try:
-            ver = get_tool_version([path, "--version"])
-            self._info.version = ver
-        except Exception as exc:  # pragma: no cover - version detection is best-effort
-            log.debug("Could not determine version for %s: %s", self.executable_name, exc)
+        if self.version_args:
+            try:
+                ver = get_tool_version([path, *self.version_args])
+                self._info.version = ver
+            except Exception as exc:  # pragma: no cover - version detection is best-effort
+                log.debug("Could not determine version for %s: %s", self.executable_name, exc)
+                self._info.version = "unknown"
+        else:
             self._info.version = "unknown"
 
         log.info("Adapter %s: available at %s (v%s)", self.executable_name, path, self._info.version)
@@ -193,12 +229,27 @@ class BaseAdapter:
 
         log.info("Running %s: %s", self.executable_name, " ".join(shlex.quote(a) for a in argv))
 
+        # Optional explicit working directory (e.g. for tools that write logs
+        # into cwd).  Must be an existing directory; never created implicitly.
+        cwd = config.get("cwd")
+        if cwd is not None:
+            from pathlib import Path
+
+            if not Path(cwd).is_dir():
+                return AdapterResult(
+                    adapter_name=self.executable_name,
+                    command=argv,
+                    status=AdapterStatus.FAILED,
+                    error=f"Working directory does not exist: {cwd}",
+                )
+
         try:
             proc = subprocess.Popen(
                 argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                cwd=cwd,
             )
         except FileNotFoundError:
             return AdapterResult(
@@ -215,7 +266,8 @@ class BaseAdapter:
                 error=f"Failed to start process: {exc}",
             )
 
-        # Wait with optional cancellation and timeout.
+        # Drain pipes continuously so verbose tools cannot deadlock on a full
+        # pipe buffer, while checking cancellation and timeout frequently.
         stdout_parts: list[str] = []
         stderr_parts: list[str] = []
         try:
@@ -223,10 +275,10 @@ class BaseAdapter:
                 if cancel and cancel():
                     proc.terminate()
                     try:
-                        proc.wait(timeout=5)
+                        proc.communicate(timeout=5)
                     except subprocess.TimeoutExpired:
                         proc.kill()
-                        proc.wait()
+                        proc.communicate()
                     return AdapterResult(
                         adapter_name=self.executable_name,
                         command=argv,
@@ -235,41 +287,44 @@ class BaseAdapter:
                         duration_seconds=time.time() - start,
                     )
 
-                # Poll for completion.
-                ret = proc.poll()
-                if ret is not None:
-                    break
-
-                # Check timeout.
                 if timeout is not None and (time.time() - start) > timeout:
                     proc.kill()
-                    proc.wait()
+                    out, err = proc.communicate()
+                    stdout_parts.append(out or "")
+                    stderr_parts.append(err or "")
                     return AdapterResult(
                         adapter_name=self.executable_name,
                         command=argv,
                         status=AdapterStatus.FAILED,
                         error=f"Timed out after {timeout} seconds",
+                        stdout="".join(stdout_parts),
+                        stderr="".join(stderr_parts),
+                        raw_output="".join(stdout_parts) + "\n--- STDERR ---\n" + "".join(stderr_parts),
                         duration_seconds=time.time() - start,
                     )
 
-                # Small sleep to avoid busy-waiting.
-                import time as _time
+                try:
+                    out, err = proc.communicate(timeout=0.1)
+                    stdout_parts.append(out or "")
+                    stderr_parts.append(err or "")
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
 
-                _time.sleep(0.1)
-
-            stdout, stderr = proc.communicate()
+            stdout, stderr = "".join(stdout_parts), "".join(stderr_parts)
+            ret = proc.returncode
             duration = time.time() - start
 
-            findings = self.parse_output(stdout or "", stderr or "")
+            findings = self.parse_output(stdout, stderr)
 
             return AdapterResult(
                 adapter_name=self.executable_name,
                 command=argv,
                 status=AdapterStatus.COMPLETED if ret == 0 else AdapterStatus.FAILED,
                 exit_code=ret,
-                stdout=stdout or "",
-                stderr=stderr or "",
-                raw_output=(stdout or "") + "\n--- STDERR ---\n" + (stderr or ""),
+                stdout=stdout,
+                stderr=stderr,
+                raw_output=stdout + "\n--- STDERR ---\n" + stderr,
                 findings=findings,
                 duration_seconds=duration,
             )

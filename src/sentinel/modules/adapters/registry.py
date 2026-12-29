@@ -42,18 +42,45 @@ def build_default_registry() -> AdapterRegistry:
     """Return an adapter registry with all built-in adapters registered.
 
     Adapters for missing tools are still registered but report as
-    unavailable with a helpful error message.
+    unavailable with a helpful error message.  All adapters are read-only
+    or require explicit authorization before active use.
     """
     registry = AdapterRegistry()
 
     # Import here so missing optional dependencies don't break registration.
+    from sentinel.modules.adapters.binwalk_adapter import BinwalkAdapter
+    from sentinel.modules.adapters.clamscan_adapter import ClamscanAdapter
+    from sentinel.modules.adapters.exiftool_adapter import ExifToolAdapter
+    from sentinel.modules.adapters.file_adapter import FileTypeAdapter
     from sentinel.modules.adapters.hashcat_adapter import HashcatAdapter
+    from sentinel.modules.adapters.hashsum_adapter import HashsumAdapter
+    from sentinel.modules.adapters.john_adapter import JohnAdapter
+    from sentinel.modules.adapters.journalctl_adapter import JournalctlAdapter
     from sentinel.modules.adapters.nmap_adapter import NmapAdapter
+    from sentinel.modules.adapters.openssl_adapter import OpenSSLAdapter
+    from sentinel.modules.adapters.strings_adapter import StringsAdapter
+    from sentinel.modules.adapters.tcpdump_adapter import TcpdumpAdapter
     from sentinel.modules.adapters.tshark_adapter import TSharkAdapter
+    from sentinel.modules.adapters.yara_adapter import YaraAdapter
+    from sentinel.modules.adapters.zeek_adapter import ZeekAdapter
 
-    registry.register(HashcatAdapter())
-    registry.register(NmapAdapter())
-    registry.register(TSharkAdapter())
+    for adapter_cls in (
+        HashcatAdapter,
+        NmapAdapter,
+        TSharkAdapter,
+        JohnAdapter,
+        YaraAdapter,
+        ZeekAdapter,
+        ClamscanAdapter,
+        ExifToolAdapter,
+        StringsAdapter,
+        TcpdumpAdapter,
+        JournalctlAdapter,
+        BinwalkAdapter,
+        OpenSSLAdapter,
+        FileTypeAdapter,
+        HashsumAdapter,
+    ):
+        registry.register(adapter_cls())
 
     return registry
-

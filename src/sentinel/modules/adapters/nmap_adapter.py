@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sentinel.core.logging import get_logger
-from sentinel.modules.adapters.base import AdapterResult, AdapterStatus, BaseAdapter
+from sentinel.modules.adapters.base import AdapterField, AdapterResult, AdapterStatus, BaseAdapter
 
 log = get_logger(__name__)
 
@@ -24,6 +24,13 @@ class NmapAdapter(BaseAdapter):
     executable_name = "nmap"
     version = "1.0"
     capabilities = ["port-scan", "host-discovery", "service-detection"]
+    requires_authorization = True
+    fields = (
+        AdapterField("target", "Target host / CIDR", "text", placeholder="192.0.2.10", required=True),
+        AdapterField("scope", "Authorized scope", "text", placeholder="owned-assets / local-network", required=True),
+        AdapterField("ports", "Ports (optional)", "text", placeholder="22,80,443"),
+        AdapterField("timing", "Timing template (0-5)", "integer", default="3", minimum=0, maximum=5),
+    )
 
     def validate_config(self, config: dict) -> list[str]:
         errors: list[str] = []
@@ -34,28 +41,34 @@ class NmapAdapter(BaseAdapter):
             errors.append("Nmap scanning requires explicit authorization (authorized=true)")
         if not config.get("scope"):
             errors.append("scope must be defined (e.g. 'local-network', 'owned-assets')")
+        target = str(target or "")
+        if target.startswith("-"):
+            errors.append("target must not begin with '-' (option injection)")
+        scan_type = config.get("scan_type", "-sT")
+        if scan_type not in {"-sT", "-sV", "-sn"}:
+            errors.append("unsupported scan_type (allowed: -sT, -sV, -sn)")
+        ports = str(config.get("ports") or "")
+        if ports and not all(c.isdigit() or c in ",-" for c in ports):
+            errors.append("ports must contain only digits, commas, and hyphens")
         return errors
 
     def build_arguments(self, config: dict) -> list[str]:
         """Build Nmap argument list.  Never uses shell interpolation."""
         argv = [self.executable_name]
 
-        # Scan type (default: -sS SYN stealth if authorized, but we default to -sT connect)
-        scan_type = config.get("scan_type", "-sT")
-        argv.append(scan_type)
+        # Only non-evasive scan types are permitted.
+        argv.append(config.get("scan_type", "-sT"))
 
         # Port specification
-        ports = config.get("ports")
-        if ports:
-            argv.extend(["-p", str(ports)])
+        if config.get("ports"):
+            argv.extend(["-p", str(config["ports"])])
 
-        # Timing template
-        timing = config.get("timing", "3")
+        # Timing template (bounded 0-5)
+        timing = max(0, min(5, int(config.get("timing", 3))))
         argv.extend(["-T", str(timing)])
 
-        # Output format
-        argv.extend(["-oN", "-"])  # normal output to stdout
-        argv.extend(["-oX", "-"])  # XML output to stdout
+        # Normal output to stdout only (no XML to stdout mixed with text)
+        argv.extend(["-oN", "-"])
 
         # Target (must be last)
         argv.append(config["target"])

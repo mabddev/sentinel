@@ -8,10 +8,11 @@ require TShark for core functionality.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from sentinel.core.logging import get_logger
-from sentinel.modules.adapters.base import AdapterResult, AdapterStatus, BaseAdapter
+from sentinel.modules.adapters.base import AdapterField, AdapterResult, AdapterStatus, BaseAdapter
 
 log = get_logger(__name__)
 
@@ -22,12 +23,19 @@ class TSharkAdapter(BaseAdapter):
     executable_name = "tshark"
     version = "1.0"
     capabilities = ["pcap-analysis", "protocol-dissection", "conversation-summary"]
+    version_args = ("-v",)
+    fields = (
+        AdapterField("capture_file", "Capture file", "file", required=True),
+        AdapterField("read_filter", "Display filter", "text", placeholder="ip.addr == 192.0.2.1"),
+    )
 
     def validate_config(self, config: dict) -> list[str]:
         errors: list[str] = []
         capture_file = config.get("capture_file")
         if not capture_file:
             errors.append("capture_file is required")
+        elif not Path(capture_file).is_file():
+            errors.append(f"Capture file not found: {capture_file}")
         return errors
 
     def build_arguments(self, config: dict) -> list[str]:
@@ -38,10 +46,11 @@ class TSharkAdapter(BaseAdapter):
         if config.get("read_filter"):
             argv.extend(["-Y", config["read_filter"]])
 
-        # Output fields
-        fields = config.get("fields", ["frame.number", "frame.time", "ip.src", "ip.dst", "proto"])
+        # Output fields (-T fields once, followed by -e for each field)
+        argv.extend(["-T", "fields"])
+        fields = config.get("fields") or ["frame.number", "frame.time", "ip.src", "ip.dst", "proto"]
         for f in fields:
-            argv.extend(["-T", "fields", "-e", f])
+            argv.extend(["-e", str(f)])
 
         return argv
 

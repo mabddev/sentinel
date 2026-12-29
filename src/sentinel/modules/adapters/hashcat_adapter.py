@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from sentinel.core.logging import get_logger
-from sentinel.modules.adapters.base import AdapterInfo, AdapterResult, AdapterStatus, BaseAdapter
+from sentinel.modules.adapters.base import AdapterField, AdapterInfo, AdapterResult, AdapterStatus, BaseAdapter
 
 log = get_logger(__name__)
 
@@ -29,6 +29,12 @@ class HashcatAdapter(BaseAdapter):
     executable_name = "hashcat"
     version = "1.0"
     capabilities = ["hash-identification", "wordlist-audit"]
+    requires_authorization = True
+    fields = (
+        AdapterField("hash_file", "Hash file", "file", required=True),
+        AdapterField("wordlist", "Wordlist", "file", required=True),
+        AdapterField("hash_type", "Hash type (mode)", "integer", default="0", minimum=0, maximum=99999),
+    )
 
     def validate_config(self, config: dict) -> list[str]:
         errors: list[str] = []
