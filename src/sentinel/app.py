@@ -19,7 +19,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sentinel",
         description=(
-            "Offline-first desktop cybersecurity analysis, investigation, "
+            "Desktop cybersecurity analysis, investigation, "
             "and configuration platform."
         ),
     )
@@ -29,7 +29,46 @@ def _build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"SENTINEL {__version__}",
     )
+    parser.add_argument("--check", action="store_true", help="test that this installation works, without showing or saving anything")
     return parser
+
+
+def _check() -> int:
+    """Open every page and scan the demo evidence with a temporary database."""
+    import shutil
+    import tempfile
+
+    from PySide6.QtWidgets import QApplication
+
+    from sentinel.core.config import ConfigService
+    from sentinel.core.database import init_database
+    from sentinel.gui.main_window import MainWindow
+    from sentinel.modules.detection import DetectionService
+    from sentinel.modules.detection.demo import write_demo_evidence
+    from sentinel.modules.logs.importer import LogImporter
+    from sentinel.modules.logs.preset import build_default_registry
+
+    _app = QApplication([sys.argv[0], "-platform", "offscreen"])
+    folder = tempfile.mkdtemp()
+    try:
+        db_path = Path(folder) / "check.db"
+        init_database(db_path)
+        config = ConfigService(Path(folder) / "settings.json")
+        config.settings.database_path = str(db_path)
+        logs, _capture = write_demo_evidence(Path(folder) / "demo")
+        for path in logs:
+            LogImporter(build_default_registry(), db_path).import_file(path)
+        found = DetectionService(db_path).scan_all()
+        window = MainWindow(config)
+        for key in window.pages():
+            window.show_page(key)
+        window.grab()
+        window.close()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if sys.version_info >= (3, 10):
+        import evtx  # noqa: F401
+    return 0 if found else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     """
     args_in = sys.argv[1:] if argv is None else argv
     _parser = _build_parser()
-    _known, qt_args = _parser.parse_known_args(args_in)
+    known, qt_args = _parser.parse_known_args(args_in)
+    if known.check:
+        return _check()
 
     if sys.platform == "win32":
         # Without its own ID the taskbar shows Python's icon and name.
@@ -51,10 +92,11 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from sentinel.core.config import ConfigService
-    from sentinel.core.database import init_database
+    from sentinel.core.database import default_db_path, init_database
     from sentinel.core.job_manager import JobManager
     from sentinel.core.logging import get_logger, setup_logging
     from sentinel.gui.main_window import MainWindow
+    from sentinel.modules.logs.importer import discard_unfinished
 
     # 1. Qt application first — QStandardPaths needs the application name
     #    set before it can return consistent app-specific data directories.
@@ -87,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     db_path = Path(config.settings.database_path) if config.settings.database_path else None
     try:
         init_database(db_path)
+        discard_unfinished(db_path or default_db_path())
         log.info("Database initialized")
     except Exception:
         log.exception("Failed to initialize database; continuing without persistent storage")
@@ -96,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(config, job_manager=job_manager)
     job_manager.setParent(window)
     window.show()
+    window.start_online_updates()
 
     log.info("SENTINEL shell is ready")
     return app.exec()

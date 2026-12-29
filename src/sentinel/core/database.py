@@ -21,7 +21,7 @@ log = get_logger(__name__)
 
 # The current schema version.  Increment this whenever the schema changes and
 # add a corresponding migration function below.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Migration functions keyed by the version they bring the database *to*.
 MigrationFn = Callable[[sqlite3.Connection], None]
@@ -359,6 +359,36 @@ def _migration_tor_matches_and_enrichment_cache(conn: sqlite3.Connection) -> Non
     conn.execute(
         "UPDATE schema_version SET version = 4 WHERE version = 3"
     )
+
+
+@register_migration(5)
+def _migration_detection_rules(conn: sqlite3.Connection) -> None:
+    """Create tables for the user's own rules, Sigma rules, and exceptions."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS detection_rules (
+            rule_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            definition TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS detection_exceptions (
+            id INTEGER PRIMARY KEY,
+            rule_id TEXT NOT NULL DEFAULT '',
+            field TEXT NOT NULL DEFAULT '',
+            value TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("UPDATE schema_version SET version = 5 WHERE version = 4")
 
 
 def init_database(db_path: Optional[Path] = None) -> Path:

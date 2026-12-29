@@ -12,12 +12,14 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from sentinel.core.logging import get_logger
 from sentinel.models.event import NormalizedEvent
 
 log = get_logger(__name__)
+
+MAX_DIAGNOSTICS = 200
 
 
 class ParseResult:
@@ -38,6 +40,13 @@ class ParseResult:
         self.format_detected = format_detected
         self.diagnostics = diagnostics or []
 
+    def note(self, message: str) -> None:
+        """Record a problem, up to a limit: a damaged file can have millions."""
+        if len(self.diagnostics) < MAX_DIAGNOSTICS:
+            self.diagnostics.append(message)
+        elif len(self.diagnostics) == MAX_DIAGNOSTICS:
+            self.diagnostics.append("More problems were found and are not listed.")
+
     @property
     def record_count(self) -> int:
         return len(self.events)
@@ -47,12 +56,13 @@ class BaseParser:
     """Base class for all log parsers.
 
     Subclasses set class attributes and implement :meth:`detect` and
-    :meth:`parse`.  Parsers must be independently testable and must never
+    :meth:`iter_events`.  Parsers must be independently testable and must never
     abort an entire import because of a single malformed record.
     """
 
     name: str = "base"
     version: str = "1.0"
+    format_name: str = ""  # when it differs from ``name``
     supported_extensions: list[str] = []
     magic_bytes: list[bytes] = []  # file signatures for detection
 
@@ -64,13 +74,28 @@ class BaseParser:
         """
         raise NotImplementedError
 
-    def parse(self, file_path: Path, cancel=None) -> ParseResult:
-        """Parse ``file_path`` into a :class:`ParseResult`.
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
+        """Yield events one at a time, so a large file never has to fit in memory.
 
-        ``cancel`` is an optional callable returning True when the operation
-        should be aborted cooperatively.
+        Problems and the exact format are written to ``result``.  ``cancel`` is
+        an optional callable returning True when reading should stop.
         """
         raise NotImplementedError
+
+    def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+        """Parse one line of a file that is still being written."""
+        raise NotImplementedError
+
+    def new_result(self) -> ParseResult:
+        return ParseResult(
+            parser_name=self.name, parser_version=self.version, format_detected=self.format_name or self.name
+        )
+
+    def parse(self, file_path: Path, cancel=None) -> ParseResult:
+        """Parse a whole file into memory."""
+        result = self.new_result()
+        result.events = list(self.iter_events(file_path, result, cancel=cancel))
+        return result
 
 
 class ParserRegistry:

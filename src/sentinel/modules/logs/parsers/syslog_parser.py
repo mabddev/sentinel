@@ -1,8 +1,8 @@
 """Syslog parser (RFC 3164 and RFC 5424).
 
 Handles syslog exports from Linux sources such as auth.log, secure, syslog,
-messages, and sshd logs.  Timestamps without a year are annotated as
-ambiguous (the current year is not assumed).
+messages, and sshd logs.  Timestamps without a year get the most recent year
+that does not put them in the future.
 
 RFC 3164:  <pri>timestamp hostname tag: message
 RFC 5424:  <pri>VERSION timestamp hostname app-name procid msgid [structured-data] message
@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import extract_ips, parse_timestamp
+from sentinel.modules.logs.parsers import extract_ips, open_log, parse_timestamp
 
 # RFC 5424: <pri>VERSION ISOTIMESTAMP HOSTNAME APP-NAME PROCID MSGID [SD] MSG
 _RFC5424_RE = re.compile(
@@ -33,7 +33,7 @@ _RFC3164_RE = re.compile(
 )
 
 
-_USER_RE = re.compile(r"\b(?:for (?:invalid user )?|user[= ])(?P<user>[\w.@$-]+)")
+_USER_RE = re.compile(r"\b(?:for (?:invalid user )?|user[= ])(?!unknown\b|user\b)(?P<user>[\w.@$-]+)")
 
 
 def _message_fields(message: str) -> dict:
@@ -60,66 +60,33 @@ class SyslogParser(BaseParser):
         except Exception:
             return 0.0
 
-        # Try RFC 5424 first (more specific).
-        if _RFC5424_RE.match(text.lstrip()):
-            return 0.95
-        # Try RFC 3164.
-        if _RFC3164_RE.match(text.lstrip()):
-            return 0.9
+        lines = [line for line in text.splitlines() if line.strip()][:20]
+        for pattern, confidence in ((_RFC5424_RE, 0.95), (_RFC3164_RE, 0.9)):
+            if lines and sum(bool(pattern.match(line.strip())) for line in lines) * 2 >= len(lines):
+                return confidence
         # Filename hint (weak).
         if file_path.name.lower() in self.syslog_names:
             return 0.4
         return 0.0
 
-    def parse(self, file_path: Path, cancel=None) -> ParseResult:
-        events: list[NormalizedEvent] = []
-        diagnostics: list[str] = []
-
-        opener = self._opener(file_path)
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            with opener(file_path, "rt", encoding="utf-8", errors="replace") as f:
+            with open_log(file_path) as f:
                 for line_number, line in enumerate(f, start=1):
                     if cancel and cancel():
-                        break
-                    stripped = line.rstrip("\n\r")
-                    if not stripped.strip():
+                        return
+                    if not line.strip():
                         continue
-                    event = self._parse_line(stripped, file_path, line_number)
+                    event = self.parse_line(line, file_path, line_number)
                     if event is not None:
-                        events.append(event)
+                        yield event
                     else:
-                        diagnostics.append(f"Line {line_number}: unrecognized syslog format")
-        except OSError as exc:
-            return ParseResult(
-                parser_name=self.name,
-                parser_version=self.version,
-                format_detected="syslog",
-                diagnostics=[f"Cannot read {file_path}: {exc}"],
-            )
-        except Exception as exc:  # pragma: no cover - defensive
-            diagnostics.append(f"Unexpected error: {exc}")
+                        result.note(f"Line {line_number}: unrecognized syslog format")
+        except (OSError, EOFError) as exc:
+            result.note(f"Cannot read {file_path}: {exc}")
 
-        return ParseResult(
-            events=events,
-            parser_name=self.name,
-            parser_version=self.version,
-            format_detected="syslog",
-            diagnostics=diagnostics,
-        )
-
-    # ------------------------------------------------------------------ #
-    # Helpers
-    # ------------------------------------------------------------------ #
-    @staticmethod
-    def _opener(file_path: Path):
-        """Return ``gzip.open`` for .gz files, else the builtin ``open``."""
-        if file_path.suffix.lower() == ".gz":
-            import gzip
-
-            return gzip.open
-        return open
-
-    def _parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+    def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+        line = line.rstrip("\n\r")
         m = _RFC5424_RE.match(line)
         if m:
             data = m.groupdict()
@@ -162,7 +129,6 @@ class SyslogParser(BaseParser):
         m = _RFC3164_RE.match(line)
         if m:
             data = m.groupdict()
-            # RFC 3164 has no year; timestamp is ambiguous without one.
             ts_raw = f"{data['month']} {data['day']} {data['time']}"
             parsed_ts = parse_timestamp(ts_raw)
             source_specific = {

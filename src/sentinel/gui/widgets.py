@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -9,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -18,7 +21,7 @@ from PySide6.QtWidgets import (
 
 
 # Readable on both light and dark table backgrounds; the word is always shown too.
-_SEVERITY_COLORS = {"critical": "#E11D48", "high": "#EA580C", "medium": "#B7791F", "low": "#3B82F6", "info": "#7C8798"}
+SEVERITY_COLORS = {"critical": "#E11D48", "high": "#EA580C", "medium": "#B7791F", "low": "#3B82F6", "info": "#7C8798"}
 
 
 def make_table(headers: list[str], *, stretch: int) -> QTableWidget:
@@ -44,7 +47,7 @@ def severity_item(severity: object) -> QTableWidgetItem:
     font = item.font()
     font.setBold(True)
     item.setFont(font)
-    item.setForeground(QColor(_SEVERITY_COLORS.get(level, _SEVERITY_COLORS["info"])))
+    item.setForeground(QColor(SEVERITY_COLORS.get(level, SEVERITY_COLORS["info"])))
     return item
 
 
@@ -112,9 +115,9 @@ class NoticeBanner(QFrame):
 
     _PREFIX = {
         "info": "INFO",
-        "ok": "READY",
+        "ok": "DONE",
         "warn": "NOTE",
-        "danger": "CAUTION",
+        "danger": "PROBLEM",
     }
 
     def __init__(self, text: str, kind: str = "info", parent: QWidget | None = None):
@@ -135,13 +138,23 @@ class NoticeBanner(QFrame):
         self.text_label.setWordWrap(True)
         self.text_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
+        self.action_btn = QPushButton()  # an optional next step
+        self.action_btn.hide()
+        self.action_btn.clicked.connect(lambda: self._action and self._action())
+        self._action: Optional[Callable[[], object]] = None
+
         layout.addWidget(self.prefix_label)
         layout.addWidget(self.text_label, stretch=1)
+        layout.addWidget(self.action_btn)
 
     def text(self) -> str:
         return self.text_label.text()
 
-    def set_notice(self, text: str, kind: str = "info") -> None:
+    def set_notice(self, text: str, kind: str = "info", action: Optional[tuple[str, Callable[[], object]]] = None) -> None:
+        """Show a message, optionally with a button for the next step."""
+        self._action = action[1] if action else None
+        self.action_btn.setText(action[0] if action else "")
+        self.action_btn.setVisible(action is not None)
         self.setProperty("kind", kind)
         self.prefix_label.setText(f"[{self._PREFIX.get(kind, 'INFO')}]")
         self.text_label.setText(text)

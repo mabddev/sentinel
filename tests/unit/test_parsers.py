@@ -7,6 +7,7 @@ import pytest
 
 from sentinel.core.parser_registry import ParserRegistry, sha256_file
 from sentinel.modules.logs.parsers.csv_parser import CsvParser
+from sentinel.modules.logs.preset import build_default_registry
 from sentinel.modules.logs.parsers.evtx_parser import EvtxParser, WindowsXmlParser
 from sentinel.modules.logs.parsers.json_parser import JsonParser
 from sentinel.modules.logs.parsers.syslog_parser import SyslogParser
@@ -132,17 +133,13 @@ def test_sha256_file_deterministic(tmp_path):
     assert len(h1) == 64
 
 
-def test_evtx_parser_missing_dependency(tmp_path):
-    """EVTX parser must degrade gracefully when python-evtx is unavailable."""
-    parser = EvtxParser()
-    # Even if python-evtx isn't installed, detect/parse must not crash.
-    p = tmp_path / "test.evtx"
-    p.write_bytes(b"ElfFile" + b"\x00" * 100)
-    result = parser.parse(p)
-    # If dependency missing, result should have a diagnostic and 0 events.
-    if not parser._evtx_available:
-        assert result.record_count == 0
-        assert len(result.diagnostics) >= 1
+def test_damaged_evtx_and_missing_reader_are_explained(tmp_path, monkeypatch):
+    path = tmp_path / "test.evtx"
+    path.write_bytes(b"ElfFile" + b"\x00" * 100)
+    result = build_default_registry().parse_file(path)
+    assert result.parser_name == "windows.evtx" and result.record_count == 0 and result.diagnostics
+    monkeypatch.setattr("sentinel.modules.logs.parsers.evtx_parser.PyEvtxParser", None)
+    assert "pip install evtx" in EvtxParser().parse(path).diagnostics[0]
 
 
 def test_windows_xml_detect(tmp_path):
@@ -152,3 +149,21 @@ def test_windows_xml_detect(tmp_path):
     result = parser.detect(p, b"<Events><Event><System/></Event></Events>")
     assert result > 0.0
 
+
+
+def test_addresses_are_not_confused_with_times():
+    from sentinel.modules.logs.parsers import extract_ips
+
+    text = "09:09:00 from 203.0.113.9:22, 2001:db8::1 and ::1 mac 00:11:22:33:44:55 v1.2.3.4.5 999.1.1.1 203.0.113.9."
+    assert extract_ips(text) == ["203.0.113.9", "2001:db8::1", "::1"]
+    assert extract_ips(None) == []
+
+
+def test_syslog_file_with_many_lines_is_recognized(tmp_path):
+    from sentinel.modules.logs.preset import build_default_registry
+
+    path = tmp_path / "server.log"
+    path.write_text("Jan  1 09:09:00 web1 sshd[1]: Failed password for invalid user bob from 203.0.113.9 port 1 ssh2\r\n" * 60, encoding="utf-8")
+    parser = build_default_registry().detect(path)
+    event = parser.parse(path).events[0]
+    assert (parser.name, event.hostname, event.username, event.source_ip) == ("syslog", "web1", "bob", "203.0.113.9")

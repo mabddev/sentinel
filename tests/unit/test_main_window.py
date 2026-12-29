@@ -112,6 +112,7 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
     from sentinel.gui.hash_panel import HashPanel
     from sentinel.gui.investigations_panel import InvestigationsPanel
     from sentinel.gui.logs.log_viewer import LogViewer
+    from sentinel.gui.monitor_panel import MonitorPanel
     from sentinel.gui.network_panel import NetworkPanel
     from sentinel.gui.settings import SettingsPanel
     from sentinel.gui.threat_intel_panel import ThreatIntelPanel
@@ -128,6 +129,7 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
             "dashboard": Dashboard,
             "detections": DetectionsPanel,
             "investigations": InvestigationsPanel,
+            "monitor": MonitorPanel,
             "logs": LogViewer,
             "network": NetworkPanel,
             "hashes": HashPanel,

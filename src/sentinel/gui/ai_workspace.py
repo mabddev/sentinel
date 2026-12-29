@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
 )
 
 from sentinel.core.database import get_connection
+from sentinel.models.finding import Finding
+from sentinel.modules.correlation.story import build_stories
 from sentinel.modules.network.pcap_parser import PcapParser
 
 if TYPE_CHECKING:
@@ -99,7 +101,7 @@ class AIWorkspace:
         """Return a description of everything running in the background."""
         w = self._window
         panels = (
-            w.log_viewer, w.network_panel, w.detections_panel,
+            w.log_viewer, w.network_panel, w.detections_panel, w.monitor_panel,
             w.tool_center_panel, w.threat_intel_panel, w.hash_panel,
         )
         return [p.current_task for p in panels if p.current_task]
@@ -148,6 +150,17 @@ class AIWorkspace:
             "source_file", "record_reference", "detection_rule", "timestamp",
         )
         return "\n".join(f"{k}: {row[k]}" for k in keys if row[k])
+
+    def _attack_stories(self, _args: dict) -> str:
+        findings = []
+        for row in self._window.detection.list_findings(detections_only=False):
+            data = row["observed_data"]
+            findings.append(Finding(
+                finding_id=row["finding_id"], category=row["category"], severity=row["severity"], confidence=row["confidence"],
+                title=f"#{row['id']} {row['title']}", explanation=row["explanation"], observed_data=data, source_file=row["source_file"],
+                timestamp=row["timestamp"], status=row["status"], source_ip=data.get("source_ip"), hostname=data.get("hostname"),
+            ))
+        return "\n\n".join(s.as_text() for s in build_stories(findings)[:8]) or "No findings are connected."
 
     def _search_events(self, args: dict) -> str:
         text = str(args.get("text") or "")
@@ -222,7 +235,7 @@ class AIWorkspace:
         if path.is_file():
             web = Counter(
                 f"{r.get('kind')} {r.get('src_ip')} -> {_short(r.get('host'), 100)} {_short(r.get('request'), 120)}"
-                for r in PcapParser().parse(path).http_requests
+                for r in PcapParser().parse(path, keep_packets=0).http_requests
             )
             lines += ["Web requests:", *(f"  {text} ({n})" for text, n in web.most_common(30))]
         return "\n".join(lines)
@@ -277,7 +290,7 @@ class AIWorkspace:
 
     def _look_up(self, args: dict) -> str:
         self._window.open_lookup(_short(args.get("indicator"), 2000))
-        return "The lookup is filled in; the user must consent and press Look up."
+        return "The lookup is filled in; the user must press Look up."
 
     def _open_file(self, args: dict) -> Union[str, "PendingJob"]:
         path = Path(str(args.get("path") or "")).expanduser()

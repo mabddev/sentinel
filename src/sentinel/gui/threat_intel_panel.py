@@ -1,9 +1,4 @@
-"""Threat Intelligence & local Tor relay matching panel for SENTINEL.
-
-Delegates all import, matching, and optional VirusTotal enrichment to
-:mod:`sentinel.modules.intelligence`.  Local matching is strictly offline;
-VirusTotal enrichment is manual, consent-gated, cached, and rate-limited.
-"""
+"""Threat Intelligence page: online lookups, threat lists, Tor relays, and VirusTotal."""
 
 from __future__ import annotations
 
@@ -19,7 +14,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QTableWidget,
@@ -33,8 +28,12 @@ from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.session_keys import set_key
 from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table, severity_item
+from sentinel.modules.detection import DetectionService
 from sentinel.modules.intelligence import IntelligenceService, VirusTotalAdapter
+from sentinel.modules.intelligence.feeds import FeedService, FeedStatus
+from sentinel.modules.intelligence.lookup import SERVICES, LookupReport, look_up
 from sentinel.modules.intelligence.virustotal import EnrichmentResult, hash_file
+from sentinel.modules.intelligence.web import WebError
 
 log = get_logger(__name__)
 
@@ -42,12 +41,16 @@ _DATE_FIELDS = {"last_analysis_date", "created", "first_submitted"}
 
 
 class ThreatIntelPanel(QWidget):
-    """Local IOC datasets, Tor exit-relay snapshots, and offline matching."""
+    """Online lookups, threat lists, and matches with stored evidence."""
 
     data_changed = Signal()
+    rules_downloaded = Signal()  # the core Sigma rules arrived
 
-    def __init__(self, db_path: Path, job_manager: Optional[JobManager] = None, parent=None):
+    def __init__(
+        self, db_path: Path, job_manager: Optional[JobManager] = None, parent=None, *, detection: Optional[DetectionService] = None
+    ):
         super().__init__(parent)
+        self._detection = detection
         self._db_path = Path(db_path)
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
         self._service = IntelligenceService(self._db_path)
@@ -58,6 +61,8 @@ class ThreatIntelPanel(QWidget):
         self._job_manager.job_cancelled.connect(self._on_vt_cancelled)
         self._vt_results: list[EnrichmentResult] = []
         self._hash_job_id: Optional[str] = None
+        self._lookup_job_id: Optional[str] = None
+        self._update_job_id: Optional[str] = None
         self._setup_ui()
         self.refresh()
 
@@ -68,40 +73,41 @@ class ThreatIntelPanel(QWidget):
 
         header = PageHeader(
             "Threat Intelligence",
-            "Import local Tor relay snapshots and IOC lists, then match them against stored evidence offline.",
+            "Find out who an address, domain, or file hash belongs to, and check your evidence against known attackers.",
         )
-        self.import_tor_btn = QPushButton("Import Tor relay list…")
-        self.import_tor_btn.clicked.connect(self._import_tor_dialog)
-        self.import_ioc_btn = QPushButton("Import IOC list…")
-        self.import_ioc_btn.clicked.connect(self._import_ioc_dialog)
-        self.match_btn = QPushButton("Run local match")
-        self.match_btn.setObjectName("primaryButton")
+        self.import_btn = QPushButton("Import a list")
+        menu = QMenu(self.import_btn)
+        menu.addAction("Bad addresses, domains, or hashes…", self._import_ioc_dialog)
+        menu.addAction("Tor relays…", self._import_tor_dialog)
+        self.import_btn.setMenu(menu)
+        self.match_btn = QPushButton("Check my evidence")
+        self.match_btn.setToolTip("Compares every address and domain in your logs and captures with the lists.")
         self.match_btn.clicked.connect(self.run_local_match)
-
-        header.add_action(self.import_tor_btn)
-        header.add_action(self.import_ioc_btn)
-        header.add_action(self.match_btn)
+        self.update_btn = QPushButton("Update lists")
+        self.update_btn.setObjectName("primaryButton")
+        self.update_btn.clicked.connect(lambda: self.update_lists())
+        for button in (self.import_btn, self.match_btn, self.update_btn):
+            header.add_action(button)
         root.addWidget(header)
 
-        self.banner = NoticeBanner(
-            "Offline matching is active. VirusTotal enrichment is optional and manual: "
-            "no indicator leaves this machine unless you explicitly consent below.",
-            kind="info",
-        )
+        self.banner = NoticeBanner("Type an address, domain, link, or file hash below and press Enter.", kind="info")
         root.addWidget(self.banner)
 
         self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_lookup_tab(), "Look up")
+        self.feeds_table = make_table(["List", "What it contains", "Entries", "Updated (UTC)", "State"], stretch=1)
+        self.tabs.addTab(self.feeds_table, "Threat lists")
 
         self.matches_table = self._make_table(["Matched value", "Match type", "Source file", "Reference", "Timestamp"])
-        self.tabs.addTab(self.matches_table, "IOC Matches")
+        self.tabs.addTab(self.matches_table, "List matches")
 
         self.tor_matches_table = self._make_table(
             ["Matched IP", "Match type", "Source file", "Reference", "Timestamp"]
         )
-        self.tabs.addTab(self.tor_matches_table, "Tor Matches")
+        self.tabs.addTab(self.tor_matches_table, "Tor matches")
 
         self.ioc_table = self._make_table(["Type", "Value", "Confidence", "Source", "Dataset"])
-        self.tabs.addTab(self.ioc_table, "IOC indicators")
+        self.tabs.addTab(self.ioc_table, "List entries")
 
         self.tor_table = self._make_table(["IP address", "Exit relay", "Nickname", "Snapshot date", "Source"])
         self.tabs.addTab(self.tor_table, "Tor relays")
@@ -166,6 +172,114 @@ class ThreatIntelPanel(QWidget):
 
         root.addWidget(self.tabs, stretch=1)
 
+    def _build_lookup_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        row = QHBoxLayout()
+        self.lookup_edit = QLineEdit()
+        self.lookup_edit.setPlaceholderText("8.8.8.8, example.com, https://example.com/page, or a file hash")
+        self.lookup_edit.setClearButtonEnabled(True)
+        self.lookup_edit.returnPressed.connect(self.look_up)
+        self.lookup_btn = QPushButton("Look up")
+        self.lookup_btn.setObjectName("primaryButton")
+        self.lookup_btn.clicked.connect(self.look_up)
+        self.to_vt_btn = QPushButton("Ask VirusTotal…")
+        self.to_vt_btn.setToolTip("Continue on the VirusTotal tab, which needs a free API key.")
+        self.to_vt_btn.clicked.connect(self._continue_on_vt)
+        row.addWidget(self.lookup_edit, stretch=1)
+        row.addWidget(self.lookup_btn)
+        row.addWidget(self.to_vt_btn)
+        layout.addLayout(row)
+        self.lookup_verdict = QLabel("")
+        self.lookup_verdict.setObjectName("metricValue")
+        self.lookup_verdict.setWordWrap(True)
+        layout.addWidget(self.lookup_verdict)
+        self.lookup_table = make_table(["What", "Answer"], stretch=1)
+        self.lookup_table.setWordWrap(True)
+        self.lookup_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        layout.addWidget(self.lookup_table, stretch=1)
+        note = QLabel(f"A lookup sends only what you type, to {SERVICES}. No account is needed.")
+        note.setObjectName("pageSubtitle")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        return tab
+
+    # ------------------------------------------------------------------ #
+    # Online lookup
+    # ------------------------------------------------------------------ #
+    def look_up(self) -> Optional[str]:
+        """Look up the value in the box."""
+        value = self.lookup_edit.text().strip()
+        if not value or self._lookup_job_id:
+            return None
+        self.tabs.setCurrentIndex(0)
+        self.lookup_btn.setEnabled(False)
+        self.lookup_verdict.setText(f"Looking up {value}…")
+        self.lookup_table.setRowCount(0)
+        self._lookup_job_id = self._job_manager.submit(look_up, value, self._db_path)
+        return self._lookup_job_id
+
+    def _show_lookup(self, report: LookupReport) -> None:
+        self.lookup_verdict.setText(f"{report.value}: {report.verdict}")
+        rows = report.facts + [("No answer", problem) for problem in report.problems]
+        self.lookup_table.setRowCount(len(rows))
+        for r, (what, answer) in enumerate(rows):
+            self.lookup_table.setItem(r, 0, QTableWidgetItem(what))
+            self.lookup_table.setItem(r, 1, QTableWidgetItem(answer))
+
+    def _continue_on_vt(self) -> None:
+        self.vt_indicator_edit.setText(self.lookup_edit.text().strip())
+        self.tabs.setCurrentWidget(self.vt_table.parentWidget())
+
+    # ------------------------------------------------------------------ #
+    # Threat lists
+    # ------------------------------------------------------------------ #
+    def update_lists(self, *, only_old: bool = False, with_rules: bool = False) -> Optional[str]:
+        """Download the Tor and threat lists, then check stored evidence against them."""
+        if self._update_job_id:
+            return None
+        if only_old and not with_rules and not any(s.is_old for s in FeedService(self._db_path).status()):
+            return None
+        self.update_btn.setEnabled(False)
+        self.banner.set_notice("Updating the Tor and threat lists…", kind="info")
+        db_path, detection = self._db_path, self._detection
+
+        def _work(cancel=None):
+            statuses = FeedService(db_path).update(only_old=only_old, cancel=cancel)
+            IntelligenceService(db_path).run_local_match()
+            if with_rules and detection:
+                try:
+                    detection.rulebook.download_sigma(cancel=cancel)
+                    detection.rules_changed()
+                    self.rules_downloaded.emit()
+                except WebError as exc:
+                    log.warning("The Sigma rules were not downloaded: %s", exc)  # tried again later
+            return statuses, len(detection.scan_known_addresses()) if detection else 0
+
+        self._update_job_id = self._job_manager.submit(_work)
+        return self._update_job_id
+
+    def _on_lists_updated(self, statuses: list[FeedStatus], findings: int) -> None:
+        failed = [f"{s.name} ({s.error})" for s in statuses if s.error]
+        total = sum(s.entries for s in statuses)
+        text = f"{total:,} known addresses are ready."
+        text += f" Your evidence contains some of them: see {findings} finding(s) on the Detections page." if findings else ""
+        text += f" Not updated: {', '.join(failed)}." if failed else ""
+        self.banner.set_notice(text, kind="warn" if failed or findings else "ok")
+        self.refresh()
+        self._show_feeds(statuses)
+        self.data_changed.emit()
+
+    def _show_feeds(self, statuses: list[FeedStatus]) -> None:
+        self.feeds_table.setRowCount(len(statuses))
+        for r, s in enumerate(statuses):
+            state = f"Failed: {s.error}" if s.error else "Not downloaded yet" if not s.updated else "Old" if s.is_old else "Up to date"
+            updated = (s.updated or "")[:16].replace("T", " ")
+            for c, text in enumerate((s.name, s.meaning, f"{s.entries:,}", updated, state)):
+                self.feeds_table.setItem(r, c, QTableWidgetItem(text))
+
     @staticmethod
     def _make_table(headers: list[str]) -> QTableWidget:
         table = QTableWidget(0, len(headers))
@@ -212,15 +326,18 @@ class ThreatIntelPanel(QWidget):
         return count
 
     def run_local_match(self) -> int:
-        """Run offline IOC and Tor relay matching; returns IOC match count."""
+        """Compare stored evidence with all lists; returns how many records are on a threat list."""
         if not self._db_path.exists():
             self.banner.set_notice("Database not initialized yet.", kind="warn")
             return 0
         summary = self._service.run_local_match()
+        if self._detection:
+            self._detection.scan_known_addresses()
+        found = summary.ioc_matches + summary.tor_matches
         self.banner.set_notice(
-            f"Local match complete: {summary.ioc_matches} IOC match(es) and "
-            f"{summary.tor_matches} Tor relay sighting(s) stored.",
-            kind="ok" if (summary.ioc_matches == 0 and summary.tor_matches == 0) else "warn",
+            f"{summary.ioc_matches} record(s) match a threat list and {summary.tor_matches} involve Tor. "
+            f"{'They are on the Detections page.' if self._detection else ''}" if found else "Nothing in your evidence is on the lists.",
+            kind="warn" if found else "ok",
         )
         self.refresh()
         self.data_changed.emit()
@@ -229,14 +346,15 @@ class ThreatIntelPanel(QWidget):
     @property
     def current_task(self) -> str:
         """Describe the background work in progress, if any."""
-        return "looking up indicators on VirusTotal" if self._vt_job_id else ""
+        if self._vt_job_id or self._lookup_job_id:
+            return "looking up indicators online"
+        return "updating the threat lists" if self._update_job_id else ""
 
     def prepare_lookup(self, indicator: str) -> None:
         """Fill in an indicator from another page.  Nothing is sent yet."""
+        self.lookup_edit.setText(indicator)
         self.vt_indicator_edit.setText(indicator)
-        self.vt_consent_cb.setChecked(False)
-        self.vt_status.setText("Tick the consent box, then choose Look up.")
-        self.tabs.setCurrentWidget(self.vt_table.parentWidget())
+        self.tabs.setCurrentIndex(0)
 
     def _use_vt_key(self) -> None:
         set_key(self._vt.api_key_env, self.vt_key_edit.text())
@@ -283,6 +401,16 @@ class ThreatIntelPanel(QWidget):
             self._job_manager.cancel(self._vt_job_id)
 
     def _on_vt_completed(self, job_id: str, result) -> None:
+        if job_id == self._lookup_job_id:
+            self._lookup_job_id = None
+            self.lookup_btn.setEnabled(True)
+            self._show_lookup(result)
+            return
+        if job_id == self._update_job_id:
+            self._update_job_id = None
+            self.update_btn.setEnabled(True)
+            self._on_lists_updated(*result)
+            return
         if job_id == self._hash_job_id:
             self._hash_job_id = None
             self.vt_indicator_edit.setText(result)
@@ -333,7 +461,15 @@ class ThreatIntelPanel(QWidget):
         self.vt_detail.setPlainText("\n".join(lines))
 
     def _on_vt_failed(self, job_id: str, error: str) -> None:
-        if job_id == self._hash_job_id:
+        if job_id == self._lookup_job_id:
+            self._lookup_job_id = None
+            self.lookup_btn.setEnabled(True)
+            self.lookup_verdict.setText(f"The lookup failed: {error}")
+        elif job_id == self._update_job_id:
+            self._update_job_id = None
+            self.update_btn.setEnabled(True)
+            self.banner.set_notice(f"The lists could not be updated: {error}", kind="danger")
+        elif job_id == self._hash_job_id:
             self._hash_job_id = None
             self.vt_status.setText(f"Could not read the file: {error}")
         elif job_id == self._vt_job_id:
@@ -351,6 +487,7 @@ class ThreatIntelPanel(QWidget):
         if not self._db_path.exists():
             return
         try:
+            self._show_feeds(FeedService(self._db_path).status())
             matches = self._service.get_matches()
             tor_matches = self._service.get_tor_matches()
             iocs = self._service.get_indicators()

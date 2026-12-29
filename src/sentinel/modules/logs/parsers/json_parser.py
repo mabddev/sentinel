@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterator, Optional, TextIO
 
 from sentinel.core.parser_registry import BaseParser, ParseResult, detect_json
 from sentinel.models.event import NormalizedEvent
@@ -52,6 +52,18 @@ _FIELD_MAP = {
 }
 
 
+CHUNK_CHARS = 1 << 20
+MAX_DOCUMENT_BYTES = 64 << 20
+
+
+def _loads(text: str) -> Any:
+    """Decode JSON, or return None if it is invalid."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
 class JsonParser(BaseParser):
     name = "json"
     version = "1.0"
@@ -65,73 +77,76 @@ class JsonParser(BaseParser):
             return 0.6
         return 0.0
 
-    def parse(self, file_path: Path, cancel=None) -> ParseResult:
-        events: list[NormalizedEvent] = []
-        diagnostics: list[str] = []
-
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
+            with file_path.open("r", encoding="utf-8-sig", errors="replace") as f:
+                first = f.readline()
+                while first and not first.strip():
+                    first = f.readline()
+                f.seek(0)
+                if first.lstrip().startswith("["):
+                    yield from self._read_array(f, file_path, result, cancel)
+                elif _loads(first) is None and (document := self._read_document(f, file_path)) is not None:
+                    yield self._obj_to_event(document, file_path)  # one pretty-printed object
+                else:
+                    f.seek(0)
+                    yield from self._read_lines(f, file_path, result, cancel)
         except OSError as exc:
-            return ParseResult(
-                parser_name=self.name,
-                parser_version=self.version,
-                format_detected="json",
-                diagnostics=[f"Cannot read {file_path}: {exc}"],
-            )
+            result.note(f"Cannot read {file_path}: {exc}")
 
-        # Try a single JSON document first (handles arrays and objects),
-        # then fall back to JSONL (one object per line) for line-oriented files.
-        events: list[NormalizedEvent] = []
-        diagnostics: list[str] = []
+    @staticmethod
+    def _read_document(f: TextIO, file_path: Path) -> Optional[dict]:
+        document = _loads(f.read()) if file_path.stat().st_size <= MAX_DOCUMENT_BYTES else None
+        return document if isinstance(document, dict) else None
 
-        try:
-            doc = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            doc = None
-
-        if doc is not None:
-            if isinstance(doc, list):
-                for i, obj in enumerate(doc, start=1):
-                    if cancel and cancel():
-                        break
-                    if not isinstance(obj, dict):
-                        diagnostics.append(f"Item {i}: not a JSON object, skipped")
-                        continue
-                    events.append(self._obj_to_event(obj, file_path, record_offset=i))
-            elif isinstance(doc, dict):
-                events.append(self._obj_to_event(doc, file_path))
-            else:
-                diagnostics.append("JSON document is neither an object nor an array")
-            return ParseResult(
-                events=events,
-                parser_name=self.name,
-                parser_version=self.version,
-                format_detected="json",
-                diagnostics=diagnostics,
-            )
-
-        # Fall back to JSONL: parse line by line, skipping invalid lines.
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        for i, line in enumerate(lines, start=1):
+    def _read_lines(self, f: TextIO, file_path: Path, result: ParseResult, cancel) -> Iterator[NormalizedEvent]:
+        result.format_detected = "jsonl"
+        for number, line in enumerate(f, start=1):
             if cancel and cancel():
-                break
+                return
+            if not line.strip():
+                continue
             try:
-                obj = json.loads(line)
-            except (json.JSONDecodeError, ValueError) as exc:
-                diagnostics.append(f"Line {i}: invalid JSON ({exc})")
+                value = json.loads(line)
+            except ValueError as exc:
+                result.note(f"Line {number}: invalid JSON ({exc})")
                 continue
-            if not isinstance(obj, dict):
-                diagnostics.append(f"Line {i}: JSON value is not an object, skipped")
-                continue
-            events.append(self._obj_to_event(obj, file_path, line_number=i))
+            if isinstance(value, dict):
+                yield self._obj_to_event(value, file_path, line_number=number)
+            else:
+                result.note(f"Line {number}: JSON value is not an object, skipped")
 
-        return ParseResult(
-            events=events,
-            parser_name=self.name,
-            parser_version=self.version,
-            format_detected="jsonl",
-            diagnostics=diagnostics,
-        )
+    def _read_array(self, f: TextIO, file_path: Path, result: ParseResult, cancel) -> Iterator[NormalizedEvent]:
+        """Read a JSON array piece by piece instead of loading all of it."""
+        decoder = json.JSONDecoder()
+        buffer = f.read(CHUNK_CHARS).lstrip()[1:]
+        number = 0
+        while not (cancel and cancel()):
+            buffer = buffer.lstrip().removeprefix(",").lstrip()
+            if buffer.startswith("]"):
+                return
+            try:
+                if not buffer:
+                    raise ValueError("the array is not closed")
+                value, end = decoder.raw_decode(buffer)
+            except ValueError as exc:
+                # The item may continue in the next piece; double it to stay fast.
+                more = f.read(max(CHUNK_CHARS, len(buffer))) if len(buffer) <= MAX_DOCUMENT_BYTES else ""
+                if not more:
+                    result.note(f"Item {number + 1}: invalid JSON ({exc}); stopped reading")
+                    return
+                buffer += more
+                continue
+            buffer = buffer[end:]
+            number += 1
+            if isinstance(value, dict):
+                yield self._obj_to_event(value, file_path, record_offset=number)
+            else:
+                result.note(f"Item {number}: not a JSON object, skipped")
+
+    def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+        value = _loads(line)
+        return self._obj_to_event(value, file_path, line_number=line_number) if isinstance(value, dict) else None
 
     def _obj_to_event(self, obj: dict, file_path: Path, **kwargs) -> NormalizedEvent:
         mapped: dict[str, str] = {}
@@ -143,8 +158,12 @@ class JsonParser(BaseParser):
             else:
                 source_specific[key] = value
 
+        for key in ("platform", "source", "event_type", "severity", "source_ip", "destination_ip", "username", "hostname", "message"):
+            if mapped.get(key) is not None and not isinstance(mapped[key], str):
+                mapped[key] = json.dumps(mapped[key], default=str)  # the database stores text
+
         return NormalizedEvent(
-            timestamp=parse_timestamp(mapped.get("timestamp")),
+            timestamp=parse_timestamp(str(mapped["timestamp"])) if mapped.get("timestamp") is not None else None,
             platform=mapped.get("platform"),
             source=mapped.get("source"),
             event_type=mapped.get("event_type"),

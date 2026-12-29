@@ -194,13 +194,23 @@ class ReportExporter:
                     f'<p>{esc(f.get("explanation"))}</p>{facts}{meaning}</div>'
                 )
             sections.append("<h2>Findings</h2>" + "".join(cards))
+        stories = [s for s in data.get("stories") or [] if isinstance(s, dict)]
+        if stories:
+            told = "".join(
+                f"<h3>{badge(s.get('severity'))} {esc(s.get('summary'))}</h3>" + table(
+                    ["Time (UTC)", "Step", "Severity", "Finding"],
+                    [[esc(x.get("time")), esc(x.get("stage")), badge(x.get("severity")), esc(x.get("title"))] for x in s.get("steps") or []],
+                )
+                for s in stories
+            )
+            sections.insert(0, f"<h2>What happened</h2>{told}")
         correlations = [c for c in data.get("correlations") or [] if isinstance(c, dict)]
         if correlations:
             sections.append("<h2>Related findings</h2>" + table(
                 ["Severity", "Group", "Findings"],
                 [[badge(c.get("severity")), esc(c.get("title")), str(len(c.get("finding_ids") or []))] for c in correlations],
             ))
-        other = {k: v for k, v in data.items() if k not in ("findings", "correlations")}
+        other = {k: v for k, v in data.items() if k not in ("findings", "correlations", "stories")}
         if other:
             sections.append(f"<h2>Other data</h2><pre>{esc(json.dumps(other, indent=2, default=str))}</pre>")
 
@@ -213,7 +223,7 @@ class ReportExporter:
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #18202b; }}
   h2 {{ margin-top: 2rem; }}
-  h3 {{ margin: 0 0 .3rem; font-size: 1rem; }}
+  h3 {{ margin: 1rem 0 .3rem; font-size: 1rem; }}
   table {{ border-collapse: collapse; width: 100%; }}
   th, td {{ text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #d0d7e2; }}
   pre {{ background: #f3f5f8; padding: .7rem; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }}

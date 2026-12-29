@@ -258,7 +258,7 @@ if [ "$OS_NAME" = "Linux" ] && [ "$CREATE_DESKTOP" -eq 1 ]; then
 [Desktop Entry]
 Type=Application
 Name=SENTINEL
-Comment=Offline-first cybersecurity analysis, investigation, and configuration platform
+Comment=Finds attacks in logs, network traffic, and live systems
 Exec="$LAUNCHER"
 Icon=$ICON_PATH
 Terminal=false

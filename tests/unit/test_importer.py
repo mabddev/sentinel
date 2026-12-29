@@ -121,10 +121,10 @@ def test_database_migration_to_version_3(tmp_path):
     init_database(db_path)
 
     from sentinel.core.database import SCHEMA_VERSION, get_connection
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION >= 4
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
-        assert row["version"] == 4
+        assert row["version"] == SCHEMA_VERSION
         # Tables exist.
         tables = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"

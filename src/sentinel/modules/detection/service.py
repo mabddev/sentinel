@@ -12,13 +12,21 @@ from sentinel.core.database import get_connection
 from sentinel.core.parser_registry import sha256_file
 from sentinel.core.logging import get_logger
 from sentinel.models.finding import Finding
+from sentinel.modules.detection.intel_rules import detect_known_addresses
 from sentinel.modules.detection.log_rules import detect_in_events
-from sentinel.modules.detection.network_rules import detect_in_capture
+from sentinel.modules.detection.network_rules import NetworkDetector, detect_in_capture
+from sentinel.modules.detection.rulebook import RuleBook, RuleSet
+from sentinel.modules.intelligence.known import KnownAddresses
 from sentinel.modules.network.pcap_parser import PcapParser, PcapParseResult
 
 log = get_logger(__name__)
 
 STATUSES = ("new", "reviewed", "confirmed", "dismissed")
+EVENT_QUERY = """
+    SELECT id, timestamp, platform, source, event_type, event_id, source_ip, username,
+           hostname, message, source_specific, line_number
+    FROM events WHERE evidence_id = ? AND id > ?
+"""
 _SEVERITY_ORDER = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END"
 
 
@@ -29,6 +37,22 @@ class DetectionService:
         self.db_path = Path(db_path)
         self.sensitivity = sensitivity
         self.automatic = automatic  # scan evidence as soon as it is imported
+        self._rules: Optional[RuleSet] = None
+        self._rules_from: Optional[Path] = None
+
+    @property
+    def rulebook(self) -> RuleBook:
+        return RuleBook(self.db_path)
+
+    def rules(self) -> RuleSet:
+        """Return the user's rules and exceptions, compiled once."""
+        if self._rules is None or self._rules_from != self.db_path:
+            self._rules_from, self._rules = self.db_path, self.rulebook.load()
+        return self._rules
+
+    def rules_changed(self) -> None:
+        """Read the rules again before the next scan."""
+        self._rules = None
 
     def scan_logs(self, evidence_id: Optional[int] = None, cancel=None) -> list[Finding]:
         """Scan one imported log file, or all of them, and save the findings."""
@@ -38,29 +62,83 @@ class DetectionService:
                 "SELECT id, file_path, file_hash FROM evidence WHERE ? IS NULL OR id = ?", (evidence_id, evidence_id)
             ).fetchall()
             for evidence in files:
-                rows = conn.execute(
-                    """
-                    SELECT id, timestamp, source, event_type, event_id, source_ip, username,
-                           hostname, message, source_specific, line_number
-                    FROM events WHERE evidence_id = ? ORDER BY id
-                    """,
-                    (evidence["id"],),
-                )
+                rows = conn.execute(f"{EVENT_QUERY} ORDER BY id", (evidence["id"], 0))
                 findings = detect_in_events(
-                    rows, scope=evidence["file_hash"], sensitivity=self.sensitivity, cancel=cancel
+                    rows, scope=evidence["file_hash"], sensitivity=self.sensitivity, cancel=cancel, rules=self.rules()
                 )
                 if cancel and cancel():
                     break
-                self._save(findings, evidence["file_path"], "SEN-L%", str(evidence["id"]))
+                findings += self.check_log_addresses(conn, evidence["id"], evidence["file_hash"])
+                self._save(findings, evidence["file_path"], str(evidence["id"]))
                 found.extend(findings)
         return found
 
-    def scan_capture(self, result: PcapParseResult, file_path: str, file_hash: str, cancel=None) -> list[Finding]:
-        """Scan a parsed capture and save the findings."""
-        findings = detect_in_capture(result, scope=file_hash, sensitivity=self.sensitivity, cancel=cancel)
+    def new_detector(self) -> NetworkDetector:
+        """Return a detector to feed packets to while a capture is read."""
+        return NetworkDetector(self.sensitivity)
+
+    def scan_capture(
+        self, result: PcapParseResult, file_path: str, file_hash: str, cancel=None, detector: Optional[NetworkDetector] = None
+    ) -> list[Finding]:
+        """Save the findings for a capture.
+
+        Without a ``detector`` that saw every packet, the packets kept in
+        ``result`` are scanned.
+        """
+        if detector is not None:
+            findings = detector.finish(result, scope=file_hash)
+        else:
+            findings = detect_in_capture(result, scope=file_hash, sensitivity=self.sensitivity, cancel=cancel)
+        findings = self.rules().keep(findings) + self._known_addresses(_capture_contacts(result), file_hash)
         if not (cancel and cancel()):
-            self._save(findings, file_path, "SEN-%", None)
+            self._save(findings, file_path, None)
         return findings
+
+    def _known_addresses(self, contacts: list[tuple], scope: str) -> list[Finding]:
+        """Report Tor relays and addresses from threat lists."""
+        return self.rules().keep(detect_known_addresses(KnownAddresses(self.db_path), contacts, scope))
+
+    def check_log_addresses(self, conn, evidence_id: int, scope: str) -> list[Finding]:
+        """Check the addresses of one log against Tor and the threat lists."""
+        return self._known_addresses(self._log_contacts(conn, evidence_id), scope)
+
+    @staticmethod
+    def _log_contacts(conn, evidence_id: int) -> list[tuple]:
+        """Return each address in a log with how often and when it first appears."""
+        return [
+            (r["ip"], incoming, r["n"], r["first"], f"line:{r['line']}" if r["line"] is not None else f"event:{r['row']}")
+            for column, incoming in (("source_ip", True), ("destination_ip", False))
+            for r in conn.execute(
+                f"""
+                SELECT {column} AS ip, COUNT(*) AS n, MIN(timestamp) AS first, MIN(line_number) AS line, MIN(id) AS row
+                FROM events WHERE evidence_id = ? AND {column} IS NOT NULL GROUP BY {column}
+                """,
+                (evidence_id,),
+            )
+        ]
+
+    def scan_known_addresses(self, cancel=None) -> list[Finding]:
+        """Check stored evidence against the threat lists again, after an update."""
+        found: list[Finding] = []
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            sources = [
+                (r["file_path"], str(r["id"]), self.check_log_addresses(conn, r["id"], r["file_hash"]))
+                for r in conn.execute("SELECT id, file_path, file_hash FROM evidence").fetchall()
+            ]
+            for r in conn.execute("SELECT MAX(id) AS id, file_path, file_hash FROM pcap_captures GROUP BY file_hash").fetchall():
+                talks = conn.execute("SELECT * FROM conversations WHERE capture_id = ?", (r["id"],)).fetchall()
+                sources.append((r["file_path"], None, self._known_addresses(_conversation_contacts(talks), r["file_hash"])))
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM findings WHERE status = 'new' AND detection_rule LIKE 'SEN-I%'")
+            for path, evidence_id, findings in sources:
+                for finding in findings:
+                    finding.source_file = path
+                    finding.related_evidence_ids = [evidence_id] if evidence_id else []
+                    save_finding(conn, finding, now)
+                found += findings
+            conn.execute("COMMIT")
+        return found
 
     def known_hashes(self) -> set[str]:
         """Return the SHA-256 of every imported log file."""
@@ -77,9 +155,19 @@ class DetectionService:
             if cancel and cancel():
                 break
             if path.is_file() and sha256_file(path) == capture["file_hash"]:
-                result = PcapParser().parse(path, cancel=cancel)
-                found.extend(self.scan_capture(result, str(path), capture["file_hash"], cancel=cancel))
+                detector = self.new_detector()
+                result = PcapParser().parse(path, cancel=cancel, on_packet=detector.add_packet, keep_packets=0)
+                found.extend(self.scan_capture(result, str(path), capture["file_hash"], cancel=cancel, detector=detector))
         return found
+
+    def remove_evidence(self, evidence_id: int) -> None:
+        """Forget one imported log with its events and findings.  The file itself is not touched."""
+        with get_connection(self.db_path) as conn:
+            conn.execute("BEGIN")
+            conn.execute("DELETE FROM findings WHERE related_evidence_ids = ?", (json.dumps([str(evidence_id)]),))
+            conn.execute("DELETE FROM events WHERE evidence_id = ?", (evidence_id,))
+            conn.execute("DELETE FROM evidence WHERE id = ?", (evidence_id,))
+            conn.execute("COMMIT")
 
     def remove_evidence_under(self, directory: Path) -> int:
         """Forget all evidence and findings from files in ``directory``.
@@ -104,15 +192,15 @@ class DetectionService:
                 raise
         return removed
 
-    def _save(self, findings: list[Finding], source_file: str, rules: str, evidence_id: Optional[str]) -> None:
+    def _save(self, findings: list[Finding], source_file: str, evidence_id: Optional[str]) -> None:
         """Replace this file's unreviewed detections, keeping any review status."""
         now = datetime.now(timezone.utc).isoformat()
         with get_connection(self.db_path) as conn:
             conn.execute("BEGIN")
             try:
                 conn.execute(
-                    "DELETE FROM findings WHERE source_file = ? AND status = 'new' AND detection_rule LIKE ?",
-                    (source_file, rules),
+                    "DELETE FROM findings WHERE source_file = ? AND status = 'new' AND detection_rule LIKE 'SEN-%'",
+                    (source_file,),
                 )
                 for f in findings:
                     f.source_file = source_file
@@ -146,6 +234,25 @@ class DetectionService:
             raise ValueError(f"Unknown status: {status}")
         with get_connection(self.db_path) as conn:
             conn.execute("UPDATE findings SET status = ? WHERE finding_id = ?", (status, finding_id))
+
+
+def _conversation_contacts(talks) -> list[tuple]:
+    """Return the outside addresses in conversations.
+
+    A capture does not store who started a conversation, so the side with the
+    lower port, usually the server, counts as the one that was contacted.
+    """
+    contacts = []
+    for talk in talks:
+        sides = [(talk["src_ip"], talk["src_port"]), (talk["dst_ip"], talk["dst_port"])]
+        for (ip, port), (_other, other_port) in (sides, sides[::-1]):
+            incoming = (port or 0) > (other_port or 0)
+            contacts.append((ip, incoming, talk["packet_count"], talk["first_seen"], None))
+    return contacts
+
+
+def _capture_contacts(result: PcapParseResult) -> list[tuple]:
+    return _conversation_contacts(result.conversations.values())
 
 
 def scan_note(service: Optional[DetectionService], scan: Callable[[DetectionService], list[Finding]]) -> str:

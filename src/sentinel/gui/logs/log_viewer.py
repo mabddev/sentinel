@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -54,6 +54,13 @@ COLUMNS = [
     ("hostname", "Hostname"),
     ("message", "Message"),
 ]
+
+PAGE = 5000  # rows shown at a time
+_EVENTS = """
+    SELECT timestamp, platform, source, event_type, event_id, severity, source_ip, destination_ip, username,
+           hostname, message, raw_event, source_specific, id
+    FROM events
+"""
 
 
 class EventTableModel(QAbstractTableModel):
@@ -99,6 +106,8 @@ class LogViewer(QWidget):
 
     status_message = Signal(str)
     data_changed = Signal()
+    finished = Signal()  # an import ended, whatever the outcome
+    findings_requested = Signal()
 
     def __init__(
         self,
@@ -115,6 +124,14 @@ class LogViewer(QWidget):
         self._registry = build_default_registry()
         self._all_rows: list[dict] = []
         self._import_job_id: Optional[str] = None
+        self._search_job_id: Optional[str] = None
+        self._evidence_ids: list[int] = []
+        self._total = 0
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(350)  # wait until the user stops typing
+        self._search_timer.timeout.connect(self._search_all)
+        self._job_manager.job_cancelled.connect(self._on_job_cancelled)
         self._job_manager.job_completed.connect(self._on_job_completed)
         self._job_manager.job_failed.connect(self._on_job_failed)
         self._setup_ui()
@@ -126,29 +143,34 @@ class LogViewer(QWidget):
 
         header = PageHeader(
             "Log Analyzer",
-            "Import Windows & Linux logs read-only with SHA-256 provenance, then search and inspect original records.",
+            "Open Windows, Linux, and application logs, search them, and see each original record.",
         )
         self.parser_combo = QComboBox()
-        self.parser_combo.addItem("Auto-detect parser", "")
+        self.parser_combo.addItem("Detect the format", "")
         for p in self._registry.list_parsers():
-            self.parser_combo.addItem(f"Force: {p.name}", p.name)
-        self.parser_combo.setToolTip("Choose a parser manually or auto-detect by file content.")
+            self.parser_combo.addItem(f"Read as {p.name}", p.name)
+        self.parser_combo.setToolTip("Choose a format yourself if a file is read the wrong way.")
 
-        self.import_btn = QPushButton("Import log file…")
+        self.import_btn = QPushButton("Open log…")
         self.import_btn.setObjectName("primaryButton")
         self.import_btn.clicked.connect(self._import_log_dialog)
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel_import)
 
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.refresh)
 
         header.add_action(self.parser_combo)
         header.add_action(self.import_btn)
+        header.add_action(self.cancel_btn)
         header.add_action(self.refresh_btn)
         layout.addWidget(header)
 
         self.banner = NoticeBanner(
-            "Supported formats: JSON/JSONL, CSV, Syslog (RFC 3164/5424), plain text, "
-            "Windows Event XML, and EVTX (when python-evtx is installed).",
+            "Reads Windows event logs (.evtx, .xml), syslog, web server logs, JSON, CSV, and plain text, also as .gz. "
+            "Files are never changed.",
             kind="info",
         )
         layout.addWidget(self.banner)
@@ -198,14 +220,24 @@ class LogViewer(QWidget):
         ev_layout.setContentsMargins(8, 8, 8, 8)
         self.evidence_table = QTableWidget(0, 7)
         self.evidence_table.setHorizontalHeaderLabels(
-            ["File", "Parser", "Records", "Status", "SHA-256", "Imported", "Diagnostics"]
+            ["File", "Format", "Events", "Status", "SHA-256", "Imported", "Problems"]
         )
         self.evidence_table.verticalHeader().setVisible(False)
         self.evidence_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.evidence_table.setAlternatingRowColors(True)
         self.evidence_table.horizontalHeader().setStretchLastSection(True)
+        self.evidence_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.evidence_table.setSelectionMode(QTableWidget.SingleSelection)
+        self.evidence_table.itemSelectionChanged.connect(
+            lambda: self.remove_btn.setEnabled(self._detection is not None and bool(self.evidence_table.selectedItems()))
+        )
         ev_layout.addWidget(self.evidence_table)
-        self.tabs.addTab(evidence_tab, "Evidence provenance")
+        self.remove_btn = QPushButton("Remove selected file…")
+        self.remove_btn.setToolTip("Removes its events and findings from SENTINEL. The file on disk stays.")
+        self.remove_btn.setEnabled(False)
+        self.remove_btn.clicked.connect(self._remove_selected)
+        ev_layout.addWidget(self.remove_btn, alignment=Qt.AlignLeft)
+        self.tabs.addTab(evidence_tab, "Imported files")
 
         layout.addWidget(self.tabs, stretch=1)
 
@@ -239,6 +271,7 @@ class LogViewer(QWidget):
     def import_file(self, file_path: Path, parser_name: Optional[str] = None) -> str:
         """Queue a read-only log import on the background job manager."""
         self.import_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
         self.banner.set_notice(f"Importing {file_path.name}…", kind="info")
 
         def _do_import(cancel=None):
@@ -250,27 +283,68 @@ class LogViewer(QWidget):
         return self._import_job_id
 
     def _on_job_completed(self, job_id: str, result) -> None:
+        if job_id == self._search_job_id:
+            self._search_job_id = None
+            text, rows = result
+            if text == self.search.text():
+                self.model.set_rows(rows)
+                more = f" (the newest {PAGE:,} are shown)" if len(rows) == PAGE else ""
+                self.status.setText(f"{len(rows):,} events match '{text}'{more}.")
+            else:
+                self._search_timer.start()
+            return
         if job_id != self._import_job_id:
             return
-        self._import_job_id = None
-        self.import_btn.setEnabled(True)
+        self._end_import()
         result, detections = result
-        short_hash = result.file_hash[:12] if result.file_hash else ""
-        msg = (
-            f"Imported {Path(result.file_path).name}: {result.record_count} events "
-            f"(parser: {result.parser_name}, SHA-256: {short_hash}…, status: {result.status}).{detections}"
-        )
-        kind = "ok" if result.status == "imported" else "warn"
-        self.banner.set_notice(msg, kind=kind)
+        name, count = Path(result.file_path).name, f"{result.record_count:,}"
+        if result.record_count:
+            text = f"{name}: {count} events read.{detections}"
+        else:
+            text = f"{name}: no events could be read."
+        if result.diagnostics:
+            text += f" {len(result.diagnostics)} problem(s), for example: {result.diagnostics[0]}"
+        action = ("Show findings", self.findings_requested.emit) if "finding(s)" in detections else None
+        self.banner.set_notice(text, kind="warn" if result.diagnostics or action else "ok", action=action)
         self.refresh(show_errors=False)
         self.data_changed.emit()
+        self.finished.emit()
+
+    def _end_import(self) -> None:
+        self._import_job_id = None
+        self.import_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+
+    def _cancel_import(self) -> None:
+        if self._import_job_id:
+            self._job_manager.cancel(self._import_job_id)
+            self.banner.set_notice("Cancelling…", kind="info")
+
+    def _on_job_cancelled(self, job_id: str) -> None:
+        if job_id == self._import_job_id:
+            self._end_import()
+            self.banner.set_notice("Cancelled.", kind="warn")
+            self.refresh(show_errors=False)
+            self.finished.emit()
+
+    def _remove_selected(self) -> None:
+        row = self.evidence_table.currentRow()
+        if not 0 <= row < len(self._evidence_ids) or self._detection is None:
+            return
+        name = Path(self.evidence_table.item(row, 0).text()).name
+        question = f"Remove {name} with its events and findings from SENTINEL? The file on disk stays."
+        if QMessageBox.question(self, "Remove file", question) == QMessageBox.Yes:
+            self._detection.remove_evidence(self._evidence_ids[row])
+            self.banner.set_notice(f"{name} removed.", kind="ok")
+            self.refresh(show_errors=False)
+            self.data_changed.emit()
 
     def _on_job_failed(self, job_id: str, error: str) -> None:
         if job_id != self._import_job_id:
             return
-        self._import_job_id = None
-        self.import_btn.setEnabled(True)
-        self.banner.set_notice(f"Import failed: {error}", kind="danger")
+        self._end_import()
+        self.banner.set_notice(f"The file could not be opened: {error}", kind="danger")
+        self.finished.emit()
 
     # ------------------------------------------------------------------ #
     # Data loading
@@ -283,19 +357,11 @@ class LogViewer(QWidget):
         """Load events and evidence provenance from SQLite (paginated)."""
         try:
             with get_connection(self._db_path) as conn:
-                rows = conn.execute(
-                    """
-                    SELECT timestamp, platform, source, event_type, event_id,
-                           severity, source_ip, destination_ip, username,
-                           hostname, message, raw_event, source_specific, id
-                    FROM events
-                    ORDER BY timestamp DESC
-                    LIMIT 5000
-                    """
-                ).fetchall()
+                rows = conn.execute(f"{_EVENTS} ORDER BY timestamp DESC LIMIT {PAGE}").fetchall()
+                self._total = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
                 ev_rows = conn.execute(
                     """
-                    SELECT file_path, parser_name, record_count, status,
+                    SELECT id, file_path, parser_name, record_count, status,
                            file_hash, import_time, diagnostics
                     FROM evidence
                     ORDER BY id DESC
@@ -317,6 +383,7 @@ class LogViewer(QWidget):
                 QMessageBox.warning(self, "Error", "Failed to load events from the database.")
 
     def _populate_evidence(self, rows: list[dict]) -> None:
+        self._evidence_ids = [row["id"] for row in rows]
         self.evidence_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             vals = [
@@ -335,7 +402,8 @@ class LogViewer(QWidget):
         """Filter cached rows without discarding unloaded matches."""
         if not text:
             self.model.set_rows(list(self._all_rows))
-            self.status.setText(f"{len(self._all_rows)} events loaded.")
+            note = f" The newest {PAGE:,} are shown; the filter searches all of them." if self._total > len(self._all_rows) else ""
+            self.status.setText(f"{self._total:,} events.{note}")
             return
         pattern = text.lower()
         filtered = [
@@ -343,7 +411,24 @@ class LogViewer(QWidget):
             if any(pattern in str(r.get(c[0], "") or "").lower() for c in COLUMNS)
         ]
         self.model.set_rows(filtered)
-        self.status.setText(f"{len(filtered)} events matching '{text}'.")
+        self.status.setText(f"{len(filtered):,} events match '{text}'.")
+        if self._total > len(self._all_rows):
+            self.status.setText("Searching all events…")
+            self._search_timer.start()
+
+    def _search_all(self) -> None:
+        """Search events that are too many to keep in memory."""
+        text, db_path = self.search.text(), self._db_path
+        if not text or self._search_job_id:
+            return
+        columns = " || ' ' || ".join(f"coalesce({key}, '')" for key, _label in COLUMNS)
+
+        def _work():
+            with get_connection(db_path) as conn:
+                found = conn.execute(f"{_EVENTS} WHERE instr(lower({columns}), ?) > 0 ORDER BY timestamp DESC LIMIT {PAGE}", (text.lower(),))
+                return text, [dict(r) for r in found]
+
+        self._search_job_id = self._job_manager.submit(_work)
 
     def _on_search_changed(self, text: str) -> None:
         """Filter the table client-side by search text."""

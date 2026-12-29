@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel"
-version = "0.2.0"
-description = "Offline-first desktop cybersecurity analysis, investigation, and configuration platform."
+version = "0.3.0"
+description = "Finds attacks in logs, network traffic, and live systems, and explains them."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -15,6 +15,8 @@ authors = [
 ]
 dependencies = [
     "PySide6>=6.4",
+    "PyYAML>=6.0",
+    "evtx>=0.8; python_version >= '3.10'",
 ]
 
 [project.urls]

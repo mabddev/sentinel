@@ -23,6 +23,8 @@ from sentinel.core.logging import get_logger
 
 log = get_logger(__name__)
 
+MAX_REMEMBERED = 200
+
 
 class JobStatus(Enum):
     QUEUED = "queued"
@@ -104,8 +106,10 @@ class _JobRunnable(QRunnable):
             else:
                 job.mark_cancelled()
         except Exception as exc:  # pragma: no cover - job errors are surfaced
-            log.exception("Job %s failed", job.id)
-            if not self._manager.is_cancelled(job.id):
+            if self._manager.is_cancelled(job.id):
+                job.mark_cancelled()
+            else:
+                log.exception("Job %s failed", job.id)
                 job.mark_failed(exc)
         finally:
             self._manager._job_finished(job)
@@ -160,6 +164,9 @@ class JobManager(QObject):
         jid = job_id or uuid.uuid4().hex
         job = Job(id=jid, fn=fn, args=args, kwargs=kwargs, cancellable=cancellable)
         self._jobs[jid] = job
+        if len(self._jobs) > MAX_REMEMBERED:  # live monitoring submits jobs all day
+            for old in [k for k, j in self._jobs.items() if j.status not in (JobStatus.QUEUED, JobStatus.RUNNING)][:100]:
+                del self._jobs[old]
         self._jobs[jid].status = JobStatus.QUEUED
         log.debug("Submitted job %s (%s)", jid, getattr(job.fn, "__name__", job.fn))
         runnable = _JobRunnable(job, self)

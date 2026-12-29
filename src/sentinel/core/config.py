@@ -1,8 +1,7 @@
 """Application settings / configuration service for SENTINEL.
 
 Stores user settings in a JSON file inside the application data directory
-(outside the source tree).  No API keys or secrets are stored here; those
-should use the OS secure credential storage (see specification section 15).
+(outside the source tree).  No API keys or secrets are stored here.
 """
 
 from __future__ import annotations
@@ -35,6 +34,8 @@ class AppSettings:
     recent_files: list[str] = field(default_factory=list)
     database_path: str = ""
     auto_detect: bool = True  # scan evidence as soon as it is imported
+    auto_update_lists: bool = True  # download Tor and threat lists by itself
+    sigma_downloaded: bool = False  # the core Sigma rules are fetched once
     detection_sensitivity: str = "normal"  # low | normal | high
     tool_options: dict[str, dict] = field(default_factory=dict)  # per tool: path, timeout, extra_args, favorite
     tool_presets: dict[str, dict] = field(default_factory=dict)  # per tool: preset name -> form values

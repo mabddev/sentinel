@@ -1,11 +1,7 @@
-"""PCAP / PCAPNG offline capture parser for SENTINEL.
+"""PCAP / PCAPNG capture parser for SENTINEL.
 
 A streaming parser that reads capture files incrementally without loading
 the entire file into memory.  Uses only the Python standard library.
-
-Per project specification section 8 (Network forensics):
-- Do not load a whole large capture into memory.
-- Make it clear when capture timestamps or packet visibility are incomplete.
 """
 
 from __future__ import annotations
@@ -17,7 +13,7 @@ import struct
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO, Iterator, Optional, Tuple
+from typing import BinaryIO, Callable, Iterator, Optional, Tuple
 
 from sentinel.core.logging import get_logger
 
@@ -41,6 +37,7 @@ ETHERTYPE_IPV6 = 0x86DD
 ETHERTYPE_ARP = 0x0806
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_RECORDS = 200_000  # conversations, DNS queries, and web requests kept
 
 _PROTOCOLS = {PROTO_ICMP: "icmp", PROTO_TCP: "tcp", PROTO_UDP: "udp", PROTO_ICMPV6: "icmpv6"}
 _DNS_TYPES = {
@@ -94,15 +91,12 @@ class PcapParseResult:
     format_detected: str = ""
     diagnostics: list[str] = field(default_factory=list)
 
+    addresses: set[str] = field(default_factory=set)
+    protocol_counts: dict[str, int] = field(default_factory=dict)
+
     @property
     def unique_ips(self) -> list[str]:
-        ips: set[str] = set()
-        for p in self.packets:
-            if p.src_ip:
-                ips.add(p.src_ip)
-            if p.dst_ip:
-                ips.add(p.dst_ip)
-        return sorted(ips)
+        return sorted(self.addresses)
 
     @property
     def unique_domains(self) -> list[str]:
@@ -156,9 +150,18 @@ class PcapParser:
     # ------------------------------------------------------------------ #
     # Parsing
     # ------------------------------------------------------------------ #
-    def parse(self, file_path: Path, cancel=None) -> PcapParseResult:
+    def parse(
+        self,
+        file_path: Path,
+        cancel=None,
+        *,
+        on_packet: Optional[Callable[[PacketInfo], None]] = None,
+        keep_packets: Optional[int] = None,
+    ) -> PcapParseResult:
         """Parse ``file_path`` incrementally.
 
+        ``on_packet`` sees every packet.  ``keep_packets`` limits how many stay
+        in the result, so that a capture of any size can be read; None keeps all.
         ``cancel`` is an optional callable returning True to abort early.
         """
         result = PcapParseResult(format_detected="unknown")
@@ -190,7 +193,9 @@ class PcapParser:
                     pkt.epoch = timestamp
                     pkt.timestamp = self._ts_to_iso(timestamp)
                     pkt.length = original_length
-                    self._record(result, pkt)
+                    self._record(result, pkt, keep_packets)
+                    if on_packet:
+                        on_packet(pkt)
         except OSError as exc:
             result.diagnostics.append(f"Cannot read {file_path}: {exc}")
         except Exception:  # pragma: no cover - defensive
@@ -475,10 +480,18 @@ class PcapParser:
         except (OverflowError, OSError, ValueError):
             return ""
 
-    def _record(self, result: PcapParseResult, pkt: PacketInfo) -> None:
-        result.packets.append(pkt)
+    def _record(self, result: PcapParseResult, pkt: PacketInfo, keep_packets: Optional[int]) -> None:
+        if keep_packets is None or len(result.packets) < keep_packets:
+            result.packets.append(pkt)
         result.packet_count += 1
-        self._update_conversation(result.conversations, pkt)
+        protocol = pkt.protocol or "unknown"
+        result.protocol_counts[protocol] = result.protocol_counts.get(protocol, 0) + 1
+        if len(result.addresses) < MAX_RECORDS:
+            result.addresses.update(ip for ip in (pkt.src_ip, pkt.dst_ip) if ip)
+        self._update_conversation(result, pkt)
+        if len(result.dns_queries) >= MAX_RECORDS or len(result.http_requests) >= MAX_RECORDS:
+            self._note_limit(result)
+            return
         base = {"timestamp": pkt.timestamp, "src_ip": pkt.src_ip, "dst_ip": pkt.dst_ip}
         if pkt.dns_query:
             result.dns_queries.append({**base, "query_name": pkt.dns_query, "query_type": pkt.dns_type or ""})
@@ -498,7 +511,13 @@ class PcapParser:
             )
 
     @staticmethod
-    def _update_conversation(conversations: dict, pkt: PacketInfo) -> None:
+    def _note_limit(result: PcapParseResult) -> None:
+        note = f"Lists stop at {MAX_RECORDS:,} entries; every packet was still checked for attacks"
+        if note not in result.diagnostics:
+            result.diagnostics.append(note)
+
+    def _update_conversation(self, result: PcapParseResult, pkt: PacketInfo) -> None:
+        conversations = result.conversations
         if not pkt.src_ip or not pkt.dst_ip:
             return
         # Order the endpoints so both directions map to the same entry.
@@ -508,6 +527,9 @@ class PcapParser:
 
         conv = conversations.get(key)
         if conv is None:
+            if len(conversations) >= MAX_RECORDS:
+                self._note_limit(result)
+                return
             conversations[key] = {
                 "src_ip": a,
                 "dst_ip": b,

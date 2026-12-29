@@ -1,6 +1,6 @@
 """Network forensics package for SENTINEL.
 
-Provides offline PCAP/PCAPNG capture analysis, IP/domain extraction, and
+Provides PCAP/PCAPNG capture analysis, IP/domain extraction, and
 correlation with imported logs and local indicators.
 
 Per project specification sections 8 (Network forensics) and 4

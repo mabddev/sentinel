@@ -1,8 +1,7 @@
 """Backend service for local Tor relay and IOC dataset matching.
 
 Decouples the Threat Intelligence panel from direct SQL access so matching
-can be tested, reused, and executed off the GUI thread.  All matching is
-strictly offline against the local SQLite database.
+can be tested, reused, and executed off the GUI thread.
 """
 
 from __future__ import annotations
@@ -14,7 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from sentinel.core.database import get_connection
+from sentinel.modules.intelligence.known import KnownAddresses
 from sentinel.modules.network.extraction import normalize_ip
+
+MAX_RECORDS_PER_ADDRESS = 1000
 
 
 @dataclass
@@ -142,7 +144,7 @@ class IntelligenceService:
         return len(rows)
 
     # ------------------------------------------------------------------ #
-    # Offline matching
+    # Matching
     # ------------------------------------------------------------------ #
     def run_local_match(self) -> MatchSummary:
         """Match stored events, conversations, and DNS against IOCs and Tor relays."""
@@ -151,83 +153,64 @@ class IntelligenceService:
         summary = MatchSummary()
         now = datetime.now(timezone.utc).isoformat()
         with get_connection(self.db_path) as conn:
-            indicators = conn.execute("SELECT id, indicator_type, value FROM ioc_indicators").fetchall()
-            ip_map = {r["value"].lower(): r["id"] for r in indicators if r["indicator_type"] == "ip"}
-            dom_map = {r["value"].lower(): r["id"] for r in indicators if r["indicator_type"] == "domain"}
-            tor_rows = conn.execute(
-                "SELECT id, snapshot_id, ip_address FROM tor_relays WHERE ip_address IS NOT NULL"
-            ).fetchall()
-            tor_map: dict[str, tuple[int, int]] = {
-                r["ip_address"].lower(): (r["id"], r["snapshot_id"]) for r in tor_rows if r["ip_address"]
+            known = KnownAddresses(self.db_path)
+            dom_map = {
+                r["value"].lower(): r["id"]
+                for r in conn.execute("SELECT id, value FROM ioc_indicators WHERE indicator_type = 'domain'")
             }
+            addresses: set[str] = set()
+            for table, columns in (("events", ("source_ip", "destination_ip")), ("conversations", ("src_ip", "dst_ip"))):
+                for column in columns:
+                    addresses.update(r[0] for r in conn.execute(f"SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"))
+            matched = []  # (address, is Tor, indicator or relay ID, snapshot ID)
+            for address in addresses:
+                ip = normalize_ip(address)
+                if not ip:
+                    continue
+                row = conn.execute(
+                    "SELECT id FROM ioc_indicators WHERE indicator_type = 'ip' AND value = ? LIMIT 1", (ip.lower(),)
+                ).fetchone()
+                if row or known.lists(ip):
+                    matched.append((address, False, row["id"] if row else None, None))
+                row = conn.execute("SELECT id, snapshot_id FROM tor_relays WHERE ip_address = ? LIMIT 1", (ip,)).fetchone()
+                if row:
+                    matched.append((address, True, row["id"], row["snapshot_id"]))
 
             conn.execute("BEGIN")
             try:
                 conn.execute("DELETE FROM ioc_matches")
                 conn.execute("DELETE FROM tor_matches")
-
-                if ip_map or tor_map:
-                    events = conn.execute(
-                        "SELECT id, timestamp, source_ip, destination_ip, source FROM events"
+                for address, is_tor, known_id, snapshot_id in matched:
+                    records = conn.execute(
+                        """
+                        SELECT 'event' AS kind, id, timestamp, source FROM events WHERE source_ip = ? OR destination_ip = ?
+                        UNION ALL
+                        SELECT 'conversation', id, first_seen, 'pcap' FROM conversations WHERE src_ip = ? OR dst_ip = ?
+                        LIMIT ?
+                        """,
+                        (address, address, address, address, MAX_RECORDS_PER_ADDRESS),
                     ).fetchall()
-                    for ev in events:
-                        for field_ip in (ev["source_ip"], ev["destination_ip"]):
-                            if not field_ip:
-                                continue
-                            key = field_ip.lower()
-                            if key in ip_map:
-                                conn.execute(
-                                    """
-                                    INSERT INTO ioc_matches
-                                        (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
-                                    VALUES (?, ?, 'event', ?, ?, ?)
-                                    """,
-                                    (ip_map[key], field_ip, ev["source"] or "", f"event:{ev['id']}", ev["timestamp"]),
-                                )
-                                summary.ioc_matches += 1
-                            if key in tor_map:
-                                relay_id, snap_id = tor_map[key]
-                                conn.execute(
-                                    """
-                                    INSERT INTO tor_matches
-                                        (relay_id, snapshot_id, matched_value, match_type, source_file,
-                                         record_reference, timestamp, created_at)
-                                    VALUES (?, ?, ?, 'event', ?, ?, ?, ?)
-                                    """,
-                                    (relay_id, snap_id, field_ip, ev["source"] or "", f"event:{ev['id']}", ev["timestamp"], now),
-                                )
-                                summary.tor_matches += 1
-
-                    convs = conn.execute(
-                        "SELECT id, src_ip, dst_ip, first_seen FROM conversations"
-                    ).fetchall()
-                    for cv in convs:
-                        for field_ip in (cv["src_ip"], cv["dst_ip"]):
-                            if not field_ip:
-                                continue
-                            key = field_ip.lower()
-                            if key in ip_map:
-                                conn.execute(
-                                    """
-                                    INSERT INTO ioc_matches
-                                        (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
-                                    VALUES (?, ?, 'conversation', 'pcap', ?, ?)
-                                    """,
-                                    (ip_map[key], field_ip, f"conversation:{cv['id']}", cv["first_seen"]),
-                                )
-                                summary.ioc_matches += 1
-                            if key in tor_map:
-                                relay_id, snap_id = tor_map[key]
-                                conn.execute(
-                                    """
-                                    INSERT INTO tor_matches
-                                        (relay_id, snapshot_id, matched_value, match_type, source_file,
-                                         record_reference, timestamp, created_at)
-                                    VALUES (?, ?, ?, 'conversation', 'pcap', ?, ?, ?)
-                                    """,
-                                    (relay_id, snap_id, field_ip, f"conversation:{cv['id']}", cv["first_seen"], now),
-                                )
-                                summary.tor_matches += 1
+                    for r in records:
+                        details = (address, r["kind"], r["source"] or "", f"{r['kind']}:{r['id']}", r["timestamp"])
+                        if is_tor:
+                            conn.execute(
+                                """
+                                INSERT INTO tor_matches (relay_id, snapshot_id, matched_value, match_type, source_file,
+                                                         record_reference, timestamp, created_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (known_id, snapshot_id, *details, now),
+                            )
+                            summary.tor_matches += 1
+                        else:
+                            conn.execute(
+                                """
+                                INSERT INTO ioc_matches (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """,
+                                (known_id, *details),
+                            )
+                            summary.ioc_matches += 1
 
                 if dom_map:
                     dns_rows = conn.execute("SELECT id, query_name, timestamp FROM dns_queries").fetchall()

@@ -149,7 +149,7 @@ def test_opening_a_file_needs_approval(window, qtbot, tmp_path, answer, imported
     with patch("sentinel.gui.ai_workspace.QMessageBox.question", return_value=answer) as question:
         prompts = ask(window, qtbot, [action("open_file", path=str(log_file)), "Done."])
     question.assert_called_once()
-    assert ("Imported " in prompts[1]) is imported
+    assert ("events read" in prompts[1]) is imported
     assert (window.log_viewer.evidence_table.rowCount() == 1) is imported
 
 

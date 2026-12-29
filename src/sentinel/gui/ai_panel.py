@@ -7,7 +7,7 @@ with consent and redaction controls, provider setup, and plugin manifests.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -37,6 +37,7 @@ from sentinel.gui.widgets import NoticeBanner, PageHeader
 from sentinel.modules.ai.agent import CLOUD_PROMPT_CHARS, LOCAL_PROMPT_CHARS, READ_ACTIONS, AgentRun, parse_action
 from sentinel.modules.ai.openai_provider import HYPOTHESIS_PREFIX
 from sentinel.modules.ai.providers import AIResponse
+from sentinel.modules.ai.redaction import Redactor
 from sentinel.modules.ai.registry import build_default_registry as build_ai_registry
 from sentinel.modules.plugins import discover_plugins, user_plugins_dir
 
@@ -75,7 +76,8 @@ class AIAssistantPanel(QWidget):
         self._workspace = workspace
         self._run: Optional[AgentRun] = None
         self._run_provider = None
-        self._run_redact = True
+        self._redactor = Redactor()  # numbered names stay the same for a whole chat
+        self._run_redact: Union[bool, Redactor] = True
         self._pending_step: Optional[tuple[str, dict]] = None
         self._pending_job: Optional[PendingJob] = None
         self._step_job_id: Optional[str] = None
@@ -191,7 +193,7 @@ class AIAssistantPanel(QWidget):
         self.workspace_cb.setVisible(self._workspace is not None)
         layout.addWidget(self.workspace_cb)
         self.redact_cb = QCheckBox("Hide IP addresses, names, and secrets before sending")
-        self.redact_cb.setToolTip("Untick this for a local model, or when the addresses matter for the answer.")
+        self.redact_cb.setToolTip("The model sees names such as IP-1 instead. You see the real values in its answers.")
         self.redact_cb.setChecked(True)
         layout.addWidget(self.redact_cb)
         self.consent_cb = QCheckBox("I consent to sending my questions, and the data the assistant reads, to this provider")
@@ -419,7 +421,7 @@ class AIAssistantPanel(QWidget):
         self._show_provider_state()
         refs = [r.strip() for r in self.evidence_refs_edit.text().split(",") if r.strip()]
         self._run_provider = provider
-        self._run_redact = self.redact_cb.isChecked()
+        self._run_redact = self._redactor if self.redact_cb.isChecked() else False
         self._set_busy(True)
         self.response_edit.appendPlainText(f"You: {prompt}\n")
         self.prompt_edit.clear()
@@ -454,6 +456,7 @@ class AIAssistantPanel(QWidget):
     def _new_chat(self) -> None:
         self._stop()
         self._history.clear()
+        self._redactor = Redactor()
         self.response_edit.clear()
 
     # ------------------------------------------------------------------ #
@@ -480,7 +483,7 @@ class AIAssistantPanel(QWidget):
                 return
             self._render_ai_response(response)
             return
-        name, args = action
+        name, args = action = (action[0], self._redactor.restore(action[1]))
         self.response_edit.appendPlainText(f"  · {name.replace('_', ' ')} {_describe(args)}".rstrip())
         self._pending_step = action
         if self._run.already_done(name, args):
@@ -587,7 +590,7 @@ class AIAssistantPanel(QWidget):
         if not resp.consent_obtained:
             self._finish("Consent required or provider unavailable: no data was sent.")
             return
-        answer = resp.text.removeprefix(HYPOTHESIS_PREFIX).strip()
+        answer = self._redactor.restore(resp.text.removeprefix(HYPOTHESIS_PREFIX).strip())
         self._history.append((self._last_prompt, answer))
         hidden = f" · hidden: {', '.join(resp.redaction_summary)}" if resp.redaction_summary else ""
         self._finish(f"\nAI ({resp.model or resp.provider}, not verified{hidden}):\n{answer}")

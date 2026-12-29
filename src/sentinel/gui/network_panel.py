@@ -44,9 +44,11 @@ MAX_ROWS = 2000  # shown per table; every record is still scanned and saved
 
 
 class NetworkPanel(QWidget):
-    """Offline packet capture inspection and indicator extraction workspace."""
+    """Packet capture inspection and indicator extraction workspace."""
 
     data_changed = Signal()
+    finished = Signal()  # reading ended, whatever the outcome
+    findings_requested = Signal()
 
     def __init__(
         self,
@@ -75,7 +77,7 @@ class NetworkPanel(QWidget):
 
         header = PageHeader(
             "Network Forensics",
-            "Analyze PCAP/PCAPNG captures offline and extract IP/domain indicators.",
+            "Open a packet capture to see who talked to whom, DNS and web requests, and signs of an attack.",
         )
         self.open_btn = QPushButton("Open capture…")
         self.open_btn.setObjectName("primaryButton")
@@ -193,15 +195,19 @@ class NetworkPanel(QWidget):
     def parse_capture(self, file_path: Path) -> str:
         self.open_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.banner.set_notice(f"Parsing {file_path.name}…", kind="info")
+        self.banner.set_notice(f"Reading {file_path.name}…", kind="info")
 
         def _work(cancel=None):
-            result = self._parser.parse(file_path, cancel=cancel)
+            scanning = self._detection is not None and self._detection.automatic
+            detector = self._detection.new_detector() if scanning else None
+            result = self._parser.parse(
+                file_path, cancel=cancel, on_packet=detector.add_packet if detector else None, keep_packets=MAX_ROWS
+            )
             file_hash = sha256_file(file_path) if file_path.is_file() else ""
             file_size = file_path.stat().st_size if file_path.is_file() else 0
             note = scan_note(
                 self._detection if file_hash else None,
-                lambda d: d.scan_capture(result, str(file_path), file_hash, cancel=cancel),
+                lambda d: d.scan_capture(result, str(file_path), file_hash, cancel=cancel, detector=detector),
             )
             return str(file_path), file_hash, file_size, result, note
 
@@ -228,12 +234,12 @@ class NetworkPanel(QWidget):
         diag = f" Notes: {'; '.join(result.diagnostics)}" if result.diagnostics else ""
         kind = "warn" if result.diagnostics else "ok"
         self.banner.set_notice(
-            f"Parsed {Path(file_path).name} ({result.format_detected}): "
-            f"{result.packet_count} packets, {len(result.conversations)} conversations, "
-            f"{len(result.dns_queries)} DNS queries.{note}{diag}",
+            f"{Path(file_path).name}: {result.packet_count:,} packets read.{note}{diag}",
             kind=kind,
+            action=("Show findings", self.findings_requested.emit) if "finding(s)" in note else None,
         )
         self.data_changed.emit()
+        self.finished.emit()
 
     def _on_job_failed(self, job_id: str, error: str) -> None:
         if job_id != self._active_job_id:
@@ -241,7 +247,8 @@ class NetworkPanel(QWidget):
         self._active_job_id = None
         self.open_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.banner.set_notice(f"Capture parsing failed: {error}", kind="danger")
+        self.banner.set_notice(f"The capture could not be read: {error}", kind="danger")
+        self.finished.emit()
 
     def _on_job_cancelled(self, job_id: str) -> None:
         if job_id == self._active_job_id:
@@ -249,6 +256,7 @@ class NetworkPanel(QWidget):
             self.open_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
             self.banner.set_notice("Cancelled. Nothing was saved.", kind="warn")
+            self.finished.emit()
 
     def _display_result(self, result: PcapParseResult) -> None:
         self.tile_packets.set_value(result.packet_count)
@@ -310,10 +318,6 @@ class NetworkPanel(QWidget):
         if not self._db_path or not self._db_path.exists():
             return
         try:
-            proto_counts: dict[str, int] = {}
-            for p in result.packets:
-                key = p.protocol or "unknown"
-                proto_counts[key] = proto_counts.get(key, 0) + 1
             now = datetime.now(timezone.utc).isoformat()
             with get_connection(self._db_path) as conn:
                 conn.execute("BEGIN")
@@ -333,7 +337,7 @@ class NetworkPanel(QWidget):
                             result.capture_start,
                             result.capture_end,
                             result.packet_count,
-                            json.dumps(proto_counts),
+                            json.dumps(result.protocol_counts),
                             "\n".join(result.diagnostics),
                             "partial" if result.diagnostics else "imported",
                         ),

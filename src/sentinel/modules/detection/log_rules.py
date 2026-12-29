@@ -7,11 +7,14 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Optional
+from functools import partial
+from typing import Any, Iterable, Mapping, Optional, Union
 
 from sentinel.models.finding import Finding
-from sentinel.modules.detection.common import densest_window, iso, make_finding, threshold
+from sentinel.modules.detection.common import Rule, densest_window, iso, make_finding, threshold
 from sentinel.modules.detection.patterns import SCANNER_AGENTS, match_command, match_web_attack
+from sentinel.modules.detection.rulebook import RuleSet
+from sentinel.modules.detection.windows_rules import Match, event_severity, match_windows
 from sentinel.modules.logs.parsers import find_timestamp
 
 FAILURE_WINDOW = 600.0  # seconds
@@ -23,6 +26,8 @@ _SSH_FAIL_RE = re.compile(r"Failed \S+ for (?:invalid user )?(?P<user>\S*) from 
 _SSH_OK_RE = re.compile(r"Accepted (?P<method>\S+) for (?P<user>\S+) from (?P<ip>[0-9a-fA-F.:]+)")
 _SUDO_FAIL_RE = re.compile(r"sudo\S*:.*?(?:user=(?P<u1>\S+)|\s(?P<u2>\S+) : (?:\d+ incorrect password|user NOT in sudoers))")
 _SUDO_MSG_RE = re.compile(r"^\s*(?P<user>\S+) : (?:\d+ incorrect password|user NOT in sudoers)")
+_PAM_FAIL_RE = re.compile(r"authentication failure;.*\brhost=(?P<ip>\S+)(?:\s+user=(?P<user>\S+))?")
+_SQL_CLIENT_RE = re.compile(r"\[CLIENT: (?P<ip>[0-9a-fA-F.:]+)\]")
 _USERADD_RE = re.compile(r"new user: name=(?P<user>[^,\s]+)")
 _GROUPADD_RE = re.compile(r"add '(?P<user>[^']+)' to (?:shadow )?group '(?P<group>sudo|wheel|admin|root|docker)'")
 _ACCESS_RE = re.compile(
@@ -55,7 +60,7 @@ _DETAIL_FIELDS = (
 
 
 @dataclass
-class _Event:
+class LogEvent:
     """One log event reduced to what the rules need."""
 
     row_id: str
@@ -69,6 +74,7 @@ class _Event:
     message: str
     fields: dict[str, Any]
     text: str
+    platform: str = ""
 
 
 @dataclass
@@ -77,12 +83,12 @@ class _Group:
 
     times: list[float] = field(default_factory=list)
     count: int = 0
-    first: Optional[_Event] = None
+    first: Optional[LogEvent] = None
     users: dict[str, int] = field(default_factory=dict)
     row_ids: list[str] = field(default_factory=list)
     samples: list[str] = field(default_factory=list)
 
-    def add(self, event: _Event, amount: int = 1, sample: str = "") -> None:
+    def add(self, event: LogEvent, amount: int = 1, sample: str = "") -> None:
         self.count += amount
         self.first = self.first or event
         if event.time is not None:
@@ -114,7 +120,7 @@ def _epoch(value: Optional[str], message: str) -> Optional[float]:
     return None
 
 
-def _normalize(row: Mapping[str, Any]) -> _Event:
+def _normalize(row: Mapping[str, Any]) -> LogEvent:
     message = str(row["message"] or "")[:MAX_TEXT]
     try:
         fields = json.loads(row["source_specific"] or "{}")
@@ -123,7 +129,7 @@ def _normalize(row: Mapping[str, Any]) -> _Event:
     if not isinstance(fields, dict):
         fields = {}
     extra = " ".join(str(v) for v in fields.values() if v and str(v) not in message)
-    return _Event(
+    return LogEvent(
         row_id=str(row["id"]),
         time=_epoch(row["timestamp"], message),
         line=row["line_number"],
@@ -135,16 +141,21 @@ def _normalize(row: Mapping[str, Any]) -> _Event:
         message=message,
         fields=fields,
         text=f"{message} {extra}"[:MAX_TEXT],
+        platform=str(row["platform"] or "") if "platform" in row else "",
     )
 
 
-def _login(event: _Event) -> Optional[tuple[bool, str, str, int]]:
+def _login(event: LogEvent) -> Optional[tuple[bool, str, str, int]]:
     """Return ``(succeeded, ip, user, count)`` if the event is a login attempt."""
     if match := _SSH_FAIL_RE.search(event.message):
         repeated = _REPEATED_RE.search(event.message)
         return False, match["ip"], match["user"], int(repeated.group(1)) if repeated else 1
     if match := _SSH_OK_RE.search(event.message):
         return True, match["ip"], match["user"], 1
+    if event.event_id == "18456" and (match := _SQL_CLIENT_RE.search(event.text)):
+        return False, match["ip"], str(event.fields.get("Data1") or ""), 1
+    if event.event_id == "4771" and event.ip:
+        return False, event.ip.removeprefix("::ffff:"), event.user, 1
     if event.event_id in ("4624", "4625") and event.ip:
         return event.event_id == "4624", event.ip, event.user, 1
     if event.fields.get("event_type") == "authentication" and event.ip:
@@ -161,34 +172,56 @@ def detect_in_events(
     scope: str,
     sensitivity: str = "normal",
     cancel=None,
+    rules: Optional[RuleSet] = None,
 ) -> list[Finding]:
     """Run every log rule over ``rows`` from one evidence file.
 
     ``scope`` identifies the evidence, so repeated scans give the same IDs.
     """
-    findings: list[Finding] = []
-    failures: dict[str, _Group] = defaultdict(_Group)
-    successes: list[tuple[str, str, _Event]] = []
-    web_attacks: dict[tuple, _Group] = defaultdict(_Group)
-    missing_pages: dict[str, _Group] = defaultdict(_Group)
-    scanners: dict[tuple, _Group] = defaultdict(_Group)
-    sudo_failures: dict[str, _Group] = defaultdict(_Group)
-    root_logins: dict[str, _Group] = defaultdict(_Group)
-    commands = 0
+    detector = LogDetector(scope, sensitivity, rules)
+    for index, row in enumerate(rows):
+        if cancel and index % 500 == 0 and cancel():
+            return []
+        detector.add_row(row)
+    return detector.findings()
 
-    def single(rule_id: str, event: _Event, severity: str, title: str, explanation: str, observed: dict, **kwargs) -> None:
-        findings.append(
+
+class LogDetector:
+    """Runs the log rules event by event.
+
+    :meth:`findings` can be asked at any time, so a log that is still being
+    written can be checked as it grows.
+    """
+
+    def __init__(self, scope: str, sensitivity: str = "normal", rules: Optional[RuleSet] = None):
+        self._scope = scope
+        self._sensitivity = sensitivity
+        self._rules = rules or RuleSet()
+        self._matcher = self._rules.matcher()
+        self._singles: list[Finding] = []  # findings that need only one event
+        self._commands = 0
+        self._failures: dict[str, _Group] = defaultdict(_Group)
+        self._pam_failures: dict[str, _Group] = defaultdict(_Group)
+        self._windows: dict[tuple[str, str], tuple[Match, _Group]] = {}
+        self._successes: list[tuple[str, str, LogEvent]] = []
+        self._web_attacks: dict[tuple, _Group] = defaultdict(_Group)
+        self._missing_pages: dict[str, _Group] = defaultdict(_Group)
+        self._scanners: dict[tuple, _Group] = defaultdict(_Group)
+        self._sudo_failures: dict[str, _Group] = defaultdict(_Group)
+        self._root_logins: dict[str, _Group] = defaultdict(_Group)
+
+    def _single(self, rule_id: str, event: LogEvent, severity: str, title: str, explanation: str, observed: dict, **kwargs) -> None:
+        self._singles.append(
             make_finding(
-                rule_id, scope, [event.row_id if event.line is None else event.line, title],
+                rule_id, self._scope, [event.row_id if event.line is None else event.line, title],
                 severity=severity, confidence="high", title=title, explanation=explanation,
                 observed={"hostname": event.host or None, **observed},
                 timestamp=iso(event.time), record_reference=_reference(event), event_ids=[event.row_id], **kwargs,
             )
         )
 
-    for index, row in enumerate(rows):
-        if cancel and index % 500 == 0 and cancel():
-            return []
+    def add_row(self, row: Mapping[str, Any]) -> None:
+        """Take one stored event into account."""
         row = dict(row)
         event = _normalize(row)
         event.fields.setdefault("event_type", row.get("event_type"))
@@ -196,29 +229,35 @@ def detect_in_events(
         if login := _login(event):
             succeeded, ip, user, count = login
             if succeeded:
-                successes.append((ip, user, event))
+                self._successes.append((ip, user, event))
                 if user == "root" and ip not in ("127.0.0.1", "::1"):
-                    root_logins[ip].add(event, sample=event.message)
+                    self._root_logins[ip].add(event, sample=event.message)
             else:
-                group = failures[ip]
+                group = self._failures[ip]
                 group.add(event, count, event.message)
                 group.users[user or "(empty)"] = group.users.get(user or "(empty)", 0) + count
 
-        if request := _ACCESS_RE.search(event.message):
+        elif match := _PAM_FAIL_RE.search(event.message):
+            group = self._pam_failures[match["ip"]]
+            group.add(event, sample=event.message)
+            group.users[match["user"] or "(unknown)"] = group.users.get(match["user"] or "(unknown)", 0) + 1
+
+        request = _ACCESS_RE.search(event.message)
+        if request:
             ip, uri, status, agent = request["ip"], request["uri"], request["status"], request["agent"] or ""
             if attack := match_web_attack(f"{uri} {agent}"):
-                group = web_attacks[(ip, *attack)]
+                group = self._web_attacks[(ip, *attack)]
                 group.add(event, sample=f"{request['method']} {uri} -> {status}")
                 if status.startswith("2"):
                     group.users["answered"] = group.users.get("answered", 0) + 1
             if tool := SCANNER_AGENTS.search(agent):
-                scanners[(ip, tool.group(1).lower())].add(event, sample=agent)
+                self._scanners[(ip, tool.group(1).lower())].add(event, sample=agent)
             if status in ("403", "404"):
-                missing_pages[ip].add(event, sample=uri)
-        elif (command := match_command(event.text)) and commands < MAX_COMMAND_FINDINGS:
-            commands += 1
+                self._missing_pages[ip].add(event, sample=uri)
+        elif (command := match_command(event.text)) and self._commands < MAX_COMMAND_FINDINGS:
+            self._commands += 1
             name, severity, technique = command
-            single(
+            self._single(
                 "SEN-L007", event, severity, name, "A logged command matches a pattern used in attacks.",
                 {"command": event.text.strip()[:500], "username": event.user or None}, technique=technique,
             )
@@ -228,128 +267,152 @@ def detect_in_events(
             rule_id, severity, title = known
             details = {k: str(event.fields[k])[:300] for k in _DETAIL_FIELDS if event.fields.get(k) not in (None, "", "-")}
             name = details.get("ServiceName") or details.get("TaskName") or details.get("TargetUserName")
-            single(
-                rule_id, event, severity, f"{title}: {name}" if name else title,
-                f"Windows recorded event {event.event_id}.",
+            self._add_windows(event, Match(
+                rule_id, event_severity(event, severity), f"{title}: {name}" if name else title,
+                f"Windows recorded event {event.event_id}.", None,
                 {"event_id": event.event_id, "username": event.user or None, **details},
-            )
+            ))
+        elif match := match_windows(event):
+            self._add_windows(event, match)
         if match := _USERADD_RE.search(event.message):
-            single("SEN-L010", event, "medium", f"Linux account created: {match['user']}", "useradd created an account.",
-                   {"username": match["user"]})
+            self._single("SEN-L010", event, "medium", f"Linux account created: {match['user']}", "useradd created an account.",
+                         {"username": match["user"]})
         if match := _GROUPADD_RE.search(event.message):
-            single("SEN-L011", event, "high", f"{match['user']} added to group {match['group']}",
-                   "The account can now act as an administrator.", {"username": match["user"], "group": match["group"]})
+            self._single("SEN-L011", event, "high", f"{match['user']} added to group {match['group']}",
+                         "The account can now act as an administrator.", {"username": match["user"], "group": match["group"]})
         sudo = _SUDO_FAIL_RE.search(event.message) or (
             _SUDO_MSG_RE.match(event.message) if event.source.startswith("sudo") else None
         )
         if sudo:
             names = sudo.groupdict()
             user = names.get("user") or names.get("u1") or names.get("u2") or "unknown"
-            sudo_failures[user].add(event, sample=event.message)
+            self._sudo_failures[user].add(event, sample=event.message)
+        self._matcher.add(event, request, _Group)
 
-    # --- Rules that need the whole file ------------------------------- #
-    brute_limit = threshold(8, sensitivity)
-    spray_limit = threshold(6, sensitivity)
-    for ip, group in failures.items():
-        many_users = len(group.users) >= spray_limit and max(group.users.values()) <= brute_limit
-        if group.window_count >= brute_limit or many_users:
-            rule_id = "SEN-L002" if many_users else "SEN-L001"
-            top = sorted(group.users.items(), key=lambda item: -item[1])[:10]
+    def _add_windows(self, event: LogEvent, match: Match) -> None:
+        """Join events that show the same thing into one finding."""
+        _first, group = self._windows.setdefault((match.rule_id, match.title), (match, _Group()))
+        group.add(event)
+
+    def findings(self) -> list[Finding]:
+        """Return the findings for all events so far."""
+        findings = list(self._singles)
+        group_finding = partial(_group_finding, scope=self._scope)
+
+        # --- Rules that need the whole file ------------------------------- #
+        brute_limit = threshold(8, self._sensitivity)
+        spray_limit = threshold(6, self._sensitivity)
+        # sshd also writes a "Failed password" line, so count its PAM lines only without one.
+        failures = {**self._pam_failures, **self._failures}
+        for ip, group in failures.items():
+            many_users = len(group.users) >= spray_limit and max(group.users.values()) <= brute_limit
+            if group.window_count >= brute_limit or many_users:
+                rule_id = "SEN-L002" if many_users else "SEN-L001"
+                top = sorted(group.users.items(), key=lambda item: -item[1])[:10]
+                findings.append(
+                    group_finding(
+                        rule_id, [ip], group, "high",
+                        f"{'Password spraying' if many_users else 'Password brute force'} from {ip}",
+                        f"{group.count} failed logins against {len(group.users)} account(s), "
+                        f"up to {group.window_count} within 10 minutes.",
+                        {"source_ip": ip, "failed_logins": group.count, "accounts": dict(top)},
+                    )
+                )
+
+        compromise_limit = threshold(5, self._sensitivity)
+        reported: set[tuple[str, str]] = set()
+        for ip, user, event in self._successes:
+            group = self._failures.get(ip)
+            if group is None or (ip, user) in reported:
+                continue
+            # Without timestamps, fall back to the order of lines in the file.
+            before = (
+                sum(1 for t in group.times if 0 <= event.time - t <= 3600)
+                if event.time is not None and group.times
+                else (group.count if group.first and int(group.first.row_id) < int(event.row_id) else 0)
+            )
+            if before >= compromise_limit:
+                reported.add((ip, user))
+                findings.append(
+                    make_finding(
+                        "SEN-L003", self._scope, [ip, user], severity="critical", confidence="medium",
+                        title=f"Login as {user or 'unknown'} from {ip} after {before} failures",
+                        explanation=f"{before} failed logins from this address were followed by a successful one.",
+                        observed={"source_ip": ip, "username": user, "failed_before_success": before,
+                                  "hostname": event.host or None, "samples": [event.message[:300]]},
+                        timestamp=iso(event.time), record_reference=_reference(event), event_ids=[*group.row_ids[-20:], event.row_id],
+                    )
+                )
+
+        for (ip, name, severity), group in self._web_attacks.items():
+            answered = group.users.get("answered", 0)
             findings.append(
-                _group_finding(
-                    rule_id, scope, [ip], group, "high",
-                    f"{'Password spraying' if many_users else 'Password brute force'} from {ip}",
-                    f"{group.count} failed logins against {len(group.users)} account(s), "
-                    f"up to {group.window_count} within 10 minutes.",
-                    {"source_ip": ip, "failed_logins": group.count, "accounts": dict(top)},
+                group_finding(
+                    "SEN-L004", [ip, name], group, severity, f"{name} attempt from {ip}",
+                    f"{group.count} request(s) matched; the server answered {answered} of them with success.",
+                    {"source_ip": ip, "requests": group.count, "answered_with_success": answered},
+                    confidence="high" if answered else "medium",
                 )
             )
-
-    compromise_limit = threshold(5, sensitivity)
-    reported: set[tuple[str, str]] = set()
-    for ip, user, event in successes:
-        group = failures.get(ip)
-        if group is None or (ip, user) in reported:
-            continue
-        # Without timestamps, fall back to the order of lines in the file.
-        before = (
-            sum(1 for t in group.times if 0 <= event.time - t <= 3600)
-            if event.time is not None and group.times
-            else (group.count if group.first and int(group.first.row_id) < int(event.row_id) else 0)
-        )
-        if before >= compromise_limit:
-            reported.add((ip, user))
+        for ip, group in self._missing_pages.items():
+            if group.window_count >= threshold(30, self._sensitivity):
+                findings.append(
+                    group_finding(
+                        "SEN-L005", [ip], group, "medium", f"Web content scanning from {ip}",
+                        f"{group.count} requests were refused or not found.", {"source_ip": ip, "requests": group.count},
+                    )
+                )
+        for (ip, tool), group in self._scanners.items():
             findings.append(
-                make_finding(
-                    "SEN-L003", scope, [ip, user], severity="critical", confidence="medium",
-                    title=f"Login as {user or 'unknown'} from {ip} after {before} failures",
-                    explanation=f"{before} failed logins from this address were followed by a successful one.",
-                    observed={"source_ip": ip, "username": user, "failed_before_success": before,
-                              "hostname": event.host or None, "samples": [event.message[:300]]},
-                    timestamp=iso(event.time), record_reference=_reference(event), event_ids=[*group.row_ids[-20:], event.row_id],
+                group_finding(
+                    "SEN-L006", [ip, tool], group, "medium", f"{tool} scan from {ip}",
+                    f"{group.count} request(s) used a scanner's user agent.",
+                    {"source_ip": ip, "tool": tool, "requests": group.count},
                 )
             )
-
-    for (ip, name, severity), group in web_attacks.items():
-        answered = group.users.get("answered", 0)
-        findings.append(
-            _group_finding(
-                "SEN-L004", scope, [ip, name], group, severity, f"{name} attempt from {ip}",
-                f"{group.count} request(s) matched; the server answered {answered} of them with success.",
-                {"source_ip": ip, "requests": group.count, "answered_with_success": answered},
-                confidence="high" if answered else "medium",
-            )
-        )
-    for ip, group in missing_pages.items():
-        if group.window_count >= threshold(30, sensitivity):
+        for (rule_id, title), (match, group) in self._windows.items():
+            times = f" It happened {group.count} times." if group.count > 1 else ""
             findings.append(
-                _group_finding(
-                    "SEN-L005", scope, [ip], group, "medium", f"Web content scanning from {ip}",
-                    f"{group.count} requests were refused or not found.", {"source_ip": ip, "requests": group.count},
+                group_finding(
+                    rule_id, [group.first.row_id if group.first.line is None else group.first.line, title], group, match.severity, title,
+                    match.explanation + times, {**match.observed, "events": group.count}, technique=match.technique,
                 )
             )
-    for (ip, tool), group in scanners.items():
-        findings.append(
-            _group_finding(
-                "SEN-L006", scope, [ip, tool], group, "medium", f"{tool} scan from {ip}",
-                f"{group.count} request(s) used a scanner's user agent.",
-                {"source_ip": ip, "tool": tool, "requests": group.count},
-            )
-        )
-    for user, group in sudo_failures.items():
-        if group.count >= threshold(3, sensitivity):
+        for user, group in self._sudo_failures.items():
+            if group.count >= threshold(3, self._sensitivity):
+                findings.append(
+                    group_finding(
+                        "SEN-L014", [user], group, "medium", f"Repeated sudo failures by {user}",
+                        f"{group.count} failed attempts to run commands as administrator.",
+                        {"username": user, "attempts": group.count},
+                    )
+                )
+        for ip, group in self._root_logins.items():
             findings.append(
-                _group_finding(
-                    "SEN-L014", scope, [user], group, "medium", f"Repeated sudo failures by {user}",
-                    f"{group.count} failed attempts to run commands as administrator.",
-                    {"username": user, "attempts": group.count},
+                group_finding(
+                    "SEN-L015", [ip], group, "medium", f"Root login from {ip}",
+                    f"Root logged in {group.count} time(s) from this address.",
+                    {"source_ip": ip, "username": "root", "logins": group.count},
                 )
             )
-    for ip, group in root_logins.items():
-        findings.append(
-            _group_finding(
-                "SEN-L015", scope, [ip], group, "medium", f"Root login from {ip}",
-                f"Root logged in {group.count} time(s) from this address.",
-                {"source_ip": ip, "username": "root", "logins": group.count},
-            )
-        )
-    return findings
+        findings += self._matcher.finish(group_finding)
+        return self._rules.keep(findings)
 
 
-def _reference(event: Optional[_Event]) -> Optional[str]:
+def _reference(event: Optional[LogEvent]) -> Optional[str]:
     if event is None:
         return None
     return f"line:{event.line}" if event.line is not None else f"event:{event.row_id}"
 
 
 def _group_finding(
-    rule_id: str, scope: str, key: list, group: _Group, severity: str, title: str, explanation: str,
-    observed: dict[str, Any], confidence: str = "high",
+    rule_id: Union[str, Rule], key: list, group: _Group, severity: str, title: str, explanation: str,
+    observed: dict[str, Any], confidence: str = "high", *, scope: str, technique: Optional[tuple[str, str]] = None,
 ) -> Finding:
     host = group.first.host if group.first else ""
     return make_finding(
         rule_id, scope, key, severity=severity, confidence=confidence, title=title, explanation=explanation,
         observed={"hostname": host or None, **observed, **group.seen, "samples": group.samples},
         timestamp=iso(min(group.times)) if group.times else None,
-        record_reference=_reference(group.first), event_ids=group.row_ids,
+        record_reference=_reference(group.first), event_ids=group.row_ids, technique=technique,
     )

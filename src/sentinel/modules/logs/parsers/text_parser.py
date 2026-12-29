@@ -8,11 +8,11 @@ and timestamps are extracted heuristically where possible.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import extract_ips, find_timestamp
+from sentinel.modules.logs.parsers import extract_ips, find_timestamp, open_log
 
 
 class TextParser(BaseParser):
@@ -26,47 +26,32 @@ class TextParser(BaseParser):
             return 0.5
         return 0.1  # low confidence fallback
 
-    def parse(self, file_path: Path, cancel=None) -> ParseResult:
-        events: list[NormalizedEvent] = []
-        diagnostics: list[str] = []
-
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            with file_path.open("r", encoding="utf-8", errors="replace") as f:
+            with open_log(file_path) as f:
                 for line_number, line in enumerate(f, start=1):
                     if cancel and cancel():
-                        break
-                    stripped = line.rstrip("\n\r")
-                    if not stripped.strip():
-                        continue
-                    ips = extract_ips(stripped)
-                    ts = find_timestamp(stripped)
-                    events.append(
-                        NormalizedEvent(
-                            timestamp=ts,
-                            message=stripped,
-                            source_ip=ips[0] if ips else None,
-                            destination_ip=ips[1] if len(ips) > 1 else None,
-                            raw_event={"line": stripped},
-                            source_file=str(file_path),
-                            parser_name=self.name,
-                            parser_version=self.version,
-                            line_number=line_number,
-                            source_specific={"raw_line": stripped},
-                        )
-                    )
-        except OSError as exc:
-            return ParseResult(
-                parser_name=self.name,
-                parser_version=self.version,
-                format_detected="text",
-                diagnostics=[f"Cannot read {file_path}: {exc}"],
-            )
+                        return
+                    event = self.parse_line(line, file_path, line_number)
+                    if event is not None:
+                        yield event
+        except (OSError, EOFError) as exc:
+            result.note(f"Cannot read {file_path}: {exc}")
 
-        return ParseResult(
-            events=events,
+    def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+        stripped = line.rstrip("\n\r")
+        if not stripped.strip():
+            return None
+        ips = extract_ips(stripped)
+        return NormalizedEvent(
+            timestamp=find_timestamp(stripped),
+            message=stripped,
+            source_ip=ips[0] if ips else None,
+            destination_ip=ips[1] if len(ips) > 1 else None,
+            raw_event={"line": stripped},
+            source_file=str(file_path),
             parser_name=self.name,
             parser_version=self.version,
-            format_detected="text",
-            diagnostics=diagnostics,
+            line_number=line_number,
+            source_specific={"raw_line": stripped},
         )
-

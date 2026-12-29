@@ -11,13 +11,13 @@ from __future__ import annotations
 import json
 import urllib.parse
 import urllib.request
-from typing import Optional
+from typing import Optional, Union
 
 from sentinel.core.logging import get_logger
 from sentinel.modules.ai.http_client import AICommunicationError, post_json
 from sentinel.modules.ai.openai_provider import HYPOTHESIS_PREFIX
 from sentinel.modules.ai.providers import SYSTEM_GUARD, AIProvider, AIProviderConfig, AIResponse
-from sentinel.modules.ai.redaction import redact_sensitive_text
+from sentinel.modules.ai.redaction import Redactor, redact_sensitive_text
 
 log = get_logger(__name__)
 
@@ -80,7 +80,7 @@ class OllamaProvider(AIProvider):
         *,
         evidence_references: Optional[list[str]] = None,
         consent: bool = False,
-        redact: bool = True,
+        redact: Union[bool, Redactor] = True,
     ) -> AIResponse:
         refs = list(evidence_references or [])
         model = self.config.model if self.config else None
@@ -91,7 +91,7 @@ class OllamaProvider(AIProvider):
                 model=model,
                 evidence_references=refs,
                 consent_obtained=False,
-                redacted=redact,
+                redacted=bool(redact),
             )
 
         if self.config and self.config.local_only and not _is_loopback_url(self._base_url):
@@ -101,7 +101,7 @@ class OllamaProvider(AIProvider):
                 model=model,
                 evidence_references=refs,
                 consent_obtained=False,
-                redacted=redact,
+                redacted=bool(redact),
                 error=(
                     "Local-only guard: Ollama endpoint must be on localhost/127.0.0.1. "
                     "Change the endpoint only if you explicitly allow external transmission."
@@ -121,7 +121,7 @@ class OllamaProvider(AIProvider):
                 model=None,
                 evidence_references=refs,
                 consent_obtained=False,
-                redacted=redact,
+                redacted=bool(redact),
                 redaction_summary=summary,
                 error="No local Ollama model found. Pull a model (e.g. 'ollama pull llama3.2') or set a model name.",
             )
@@ -155,7 +155,7 @@ class OllamaProvider(AIProvider):
                 evidence_references=refs,
                 is_hypothesis=True,
                 consent_obtained=True,
-                redacted=redact,
+                redacted=bool(redact),
                 redaction_summary=summary,
             )
         except AICommunicationError as exc:
@@ -166,7 +166,7 @@ class OllamaProvider(AIProvider):
                 model=chosen_model,
                 evidence_references=refs,
                 consent_obtained=False,
-                redacted=redact,
+                redacted=bool(redact),
                 redaction_summary=summary,
                 error=str(exc),
             )

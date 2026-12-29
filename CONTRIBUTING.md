@@ -5,7 +5,7 @@ Thank you for contributing to SENTINEL!
 ## Core principles
 Every contribution should follow these principles:
 
-- **Offline-first:** Core features must work without internet access.
+- **Works out of the box:** A feature should not need an account, a key, or a file to import first, if that can be avoided. Say in the interface what an online feature sends.
 - **Cross-platform:** Keep Linux, macOS, and Windows paths/APIs portable.
 - **Low-resource:** Avoid blocking the Qt event loop, unnecessary polling timers, heavy animations, or loading large captures into RAM.
 - **Safe-by-default:** Never use shell interpolation for user-supplied subprocess arguments; require explicit confirmation before system modifications or external data transmission.

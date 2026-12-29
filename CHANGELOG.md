@@ -2,7 +2,31 @@
 
 All notable changes to SENTINEL are documented in this file.
 
-## [0.2.0] - Unreleased
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Attack story**: related findings joined into one timeline, in plain words. Also in reports and for the AI assistant.
+- **Live Monitor**: watches Windows event logs and log files, with desktop alerts.
+- **Online threat data without an account**: Tor relays, Spamhaus DROP, Feodo Tracker, Emerging Threats, CINS Army, and blocklist.de, plus lookups of addresses, domains, links, and hashes.
+- **Sigma rules**, downloaded on first start or imported from files, and your own rules and exceptions.
+- Eight new Windows rules, such as password theft, code injection, unusual parent programs, and Remote Desktop tunnels.
+- Dashboard charts, first steps, and the most serious findings.
+- Windows setup file that does not need Python.
+- `.evtx` files open without extra packages. Large logs and captures are read in pieces.
+
+### Changed
+- Open several files at once from anywhere, by dropping them on the window or with Ctrl+O.
+- Imports can be cancelled, and imported files removed.
+- The event filter searches all events, not only the newest 5,000.
+- The AI sees numbered labels such as `IP-1` in place of hidden addresses and names.
+
+### Fixed
+- Syslog files longer than one line were read as plain text, without host and user names.
+- Clock times were taken for IPv6 addresses.
+- Failed logins reported by PAM, Kerberos, and SQL Server were not counted.
+- Findings without a user name were grouped under "None".
+
+## [0.2.0] - 2026-12-29
 
 ### Added
 - **Detections page** with 26 rules for logs and captures, mapped to MITRE ATT&CK. Evidence is scanned as soon as it is opened. Includes review status, filters, CSV export, adjustable sensitivity, and demo evidence.

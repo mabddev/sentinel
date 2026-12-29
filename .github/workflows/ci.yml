@@ -59,4 +59,5 @@ jobs:
       - name: Verify CLI entrypoint
         run: |
           sentinel --version
+          sentinel --check
           python -m sentinel --version

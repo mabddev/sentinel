@@ -36,7 +36,7 @@ def _seed(db_path: Path) -> None:
 def test_schema_v4_has_tor_matches_and_vt_cache(tmp_path):
     db = tmp_path / "sentinel.db"
     init_database(db)
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION >= 4
     with get_connection(db) as conn:
         tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"tor_matches", "vt_cache"}.issubset(tables)

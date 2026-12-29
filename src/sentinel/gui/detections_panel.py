@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
@@ -28,10 +29,12 @@ from PySide6.QtWidgets import (
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
+from sentinel.gui.rule_dialogs import CustomRuleDialog, ExceptionDialog
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader, make_table, severity_item
-from sentinel.modules.detection import RULES, DetectionService
+from sentinel.modules.detection import ALL_RULES, DetectionService
 from sentinel.modules.detection.demo import write_demo_evidence
+from sentinel.modules.detection.rulebook import EXCEPTION_FIELDS, CustomRule, ExceptionEntry, ImportResult
 from sentinel.modules.detection.service import STATUSES
 from sentinel.modules.logs.importer import LogImporter
 from sentinel.modules.logs.preset import build_default_registry
@@ -59,7 +62,7 @@ class DetectionsPanel(QWidget):
     data_changed = Signal()
     evidence_changed = Signal()  # logs or captures were added or removed
     capture_requested = Signal(object)  # Path of a capture to open
-    lookup_requested = Signal(str)  # indicator to look up on VirusTotal
+    lookup_requested = Signal(str)  # indicator to look up online
     explain_requested = Signal(str, str)  # AI prompt, finding ID
 
     def __init__(self, service: DetectionService, job_manager: Optional[JobManager] = None, parent=None):
@@ -73,7 +76,10 @@ class DetectionsPanel(QWidget):
         self._job_manager.job_completed.connect(self._on_job_completed)
         self._job_manager.job_failed.connect(self._on_job_failed)
         self._job_manager.job_cancelled.connect(self._on_job_cancelled)
+        self._rule_names: dict[str, str] = {}
+        self._exceptions: list[ExceptionEntry] = []
         self._setup_ui()
+        self.refresh_rules()
         self.refresh()
 
     # ------------------------------------------------------------------ #
@@ -112,15 +118,8 @@ class DetectionsPanel(QWidget):
         self.tabs.addTab(self._build_findings_tab(), "Findings")
         self.techniques_table = make_table(["Technique", "Name", "Findings", "Highest severity"], stretch=1)
         self.tabs.addTab(self.techniques_table, "ATT&&CK techniques")
-        self.rules_table = make_table(["Rule", "Name", "Looks in", "ATT&CK", "What a match may mean"], stretch=4)
-        self.rules_table.setRowCount(len(RULES))
-        for r, rule in enumerate(RULES.values()):
-            sources = "logs, network" if rule.source == "both" else rule.source
-            for c, text in enumerate((rule.rule_id, rule.name, sources, rule.technique, rule.meaning)):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                self.rules_table.setItem(r, c, item)
-        self.tabs.addTab(self.rules_table, f"Rules ({len(RULES)})")
+        self.tabs.addTab(self._build_rules_tab(), "Rules")
+        self.tabs.addTab(self._build_exceptions_tab(), "Exceptions")
         root.addWidget(self.tabs, stretch=1)
 
     def _build_findings_tab(self) -> QWidget:
@@ -173,7 +172,8 @@ class DetectionsPanel(QWidget):
         for label, handler, tip in (
             ("Confirm", lambda: self._set_status("confirmed"), "Mark as a real problem."),
             ("Dismiss", lambda: self._set_status("dismissed"), "Hide it; later scans keep it hidden."),
-            ("VirusTotal", self._request_lookup, "Prepare a lookup of the source address. Nothing is sent yet."),
+            ("Ignore…", lambda: self._add_exception(self.current_finding()), "Leave out findings like this one."),
+            ("Look up address", self._request_lookup, "Find out who the address or domain in this finding belongs to."),
             ("Explain with AI", self._request_explanation, "Prepare a prompt. Nothing is sent yet."),
         ):
             button = QPushButton(label)
@@ -186,6 +186,158 @@ class DetectionsPanel(QWidget):
         actions.addWidget(self.export_btn)
         layout.addLayout(actions)
         return tab
+
+    def _build_rules_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.rules_table = make_table(["Rule", "Name", "Looks in", "ATT&CK", "State", "What a match may mean"], stretch=5)
+        self.rules_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.rules_table.itemSelectionChanged.connect(self._update_rule_buttons)
+        layout.addWidget(self.rules_table, stretch=1)
+        bar = QHBoxLayout()
+        self.new_rule_btn = QPushButton("New rule…")
+        self.new_rule_btn.clicked.connect(lambda: self._edit_rule())
+        self.import_rules_btn = QPushButton("Import Sigma rules…")
+        self.import_rules_btn.setToolTip("Choose .yml rule files, or a ZIP such as a release from github.com/SigmaHQ/sigma.")
+        self.import_rules_btn.clicked.connect(self._import_sigma_dialog)
+        self.toggle_rule_btn = QPushButton("Turn off")
+        self.toggle_rule_btn.clicked.connect(self._toggle_rules)
+        self.edit_rule_btn = QPushButton("Edit…")
+        self.edit_rule_btn.clicked.connect(self._edit_selected_rule)
+        self.remove_rule_btn = QPushButton("Remove")
+        self.remove_rule_btn.clicked.connect(self._remove_rules)
+        self.download_rules_btn = QPushButton("Download Sigma rules")
+        self.download_rules_btn.setToolTip("Adds over 1,000 free rules of the Sigma project. Finds more attacks; scans take longer.")
+        self.download_rules_btn.clicked.connect(self.download_sigma)
+        for button in (self.new_rule_btn, self.download_rules_btn, self.import_rules_btn):
+            bar.addWidget(button)
+        bar.addStretch(1)
+        for button in (self.toggle_rule_btn, self.edit_rule_btn, self.remove_rule_btn):
+            bar.addWidget(button)
+        layout.addLayout(bar)
+        return tab
+
+    def _build_exceptions_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.exceptions_table = make_table(["Rule", "Ignored when the", "Is", "Reason"], stretch=3)
+        self.exceptions_table.itemSelectionChanged.connect(
+            lambda: self.remove_exception_btn.setEnabled(bool(self.exceptions_table.selectedItems()))
+        )
+        layout.addWidget(self.exceptions_table, stretch=1)
+        bar = QHBoxLayout()
+        self.add_exception_btn = QPushButton("Add exception…")
+        self.add_exception_btn.clicked.connect(lambda: self._add_exception())
+        self.remove_exception_btn = QPushButton("Remove")
+        self.remove_exception_btn.setEnabled(False)
+        self.remove_exception_btn.clicked.connect(self._remove_exception)
+        bar.addWidget(self.add_exception_btn)
+        bar.addStretch(1)
+        bar.addWidget(self.remove_exception_btn)
+        layout.addLayout(bar)
+        return tab
+
+    # ------------------------------------------------------------------ #
+    # Rules and exceptions
+    # ------------------------------------------------------------------ #
+    def refresh_rules(self) -> None:
+        """Show the built-in rules, the user's rules, and the exceptions."""
+        rules = self._service.rules()
+        listed = [(r.as_rule(), "logs") for r in rules.custom]
+        listed += [(r, "logs, network" if r.source == "both" else r.source) for r in ALL_RULES.values()]
+        rows = [(r.rule_id, r.name, looks_in, r.technique, r.meaning) for r, looks_in in listed]
+        rows += [(r.rule_id, r.title, r.looks_in, r.technique, r.meaning) for r in rules.sigma]
+        off = {e.rule_id for e in rules.exceptions if not e.value}
+        self._rule_names = {row[0]: row[1] for row in rows}
+        self.rules_table.setRowCount(len(rows))
+        for r, (rule_id, name, looks_in, technique, meaning) in enumerate(rows):
+            state = "Off" if rule_id in off else "On"
+            for c, text in enumerate((rule_id, name, looks_in, technique, state, meaning)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self.rules_table.setItem(r, c, item)
+        self.tabs.setTabText(self.tabs.indexOf(self.rules_table.parentWidget()), f"Rules ({len(rows)})")
+        self._exceptions = [e for e in rules.exceptions if e.value]
+        self.exceptions_table.setRowCount(len(self._exceptions))
+        for r, entry in enumerate(self._exceptions):
+            rule = self._rule_names.get(entry.rule_id, entry.rule_id) or "Every rule"
+            for c, text in enumerate((rule, EXCEPTION_FIELDS.get(entry.field, entry.field), entry.value, entry.note)):
+                self.exceptions_table.setItem(r, c, QTableWidgetItem(text))
+        self.tabs.setTabText(self.tabs.indexOf(self.exceptions_table.parentWidget()), f"Exceptions ({len(self._exceptions)})")
+        self._update_rule_buttons()
+
+    def _rules_edited(self, notice: str) -> None:
+        self._service.rules_changed()
+        self.refresh_rules()
+        self.refresh()
+        self.banner.set_notice(notice, kind="ok")
+        self.data_changed.emit()
+
+    def _selected_rules(self) -> list[str]:
+        return [self.rules_table.item(i.row(), 0).text() for i in self.rules_table.selectionModel().selectedRows()]
+
+    def _update_rule_buttons(self) -> None:
+        chosen = self._selected_rules()
+        self.toggle_rule_btn.setEnabled(bool(chosen))
+        self.toggle_rule_btn.setText("Turn on" if chosen and self._service.rules().is_off(chosen[0]) else "Turn off")
+        self.edit_rule_btn.setEnabled(len(chosen) == 1 and chosen[0].startswith("SEN-C-"))
+        self.remove_rule_btn.setEnabled(bool(chosen) and not any(r in ALL_RULES for r in chosen))
+
+    def _edit_selected_rule(self) -> None:
+        chosen = self._selected_rules()
+        rule = next((r for r in self._service.rules().custom if [r.rule_id] == chosen), None)
+        if rule:
+            self._edit_rule(rule)
+
+    def _edit_rule(self, rule: Optional[CustomRule] = None) -> None:
+        dialog = CustomRuleDialog(rule, parent=self)
+        if dialog.exec():
+            self._service.rulebook.save_custom(dialog.rule())
+            self._rules_edited("Rule saved. Press Scan all evidence to use it on evidence you already imported.")
+
+    def _toggle_rules(self) -> None:
+        chosen = self._selected_rules()
+        turn_on = bool(chosen) and self._service.rules().is_off(chosen[0])
+        for rule_id in chosen:
+            self._service.rulebook.turn_rule(rule_id, turn_on)
+        self._rules_edited(
+            f"{len(chosen)} rule(s) turned {'on. Press Scan all evidence to use them again.' if turn_on else 'off.'}"
+        )
+
+    def _remove_rules(self) -> None:
+        chosen = self._selected_rules()
+        question = f"Remove {len(chosen)} rule(s) and their findings that you have not reviewed?"
+        if QMessageBox.question(self, "Remove rules", question) == QMessageBox.Yes:
+            self._service.rulebook.remove_rules(chosen)
+            self._rules_edited(f"{len(chosen)} rule(s) removed.")
+
+    def _import_sigma_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import Sigma rules", "", "Sigma rules (*.yml *.yaml *.zip);;All files (*)")
+        if path:
+            self.import_sigma(Path(path))
+
+    def download_sigma(self) -> Optional[str]:
+        """Get the core Sigma rules from the internet in the background."""
+        return self._start(lambda cancel=None: self._service.rulebook.download_sigma(cancel=cancel), "Downloading Sigma rules…")
+
+    def import_sigma(self, path: Path) -> Optional[str]:
+        """Import rules from a file, folder, or ZIP archive in the background."""
+        book = self._service.rulebook
+        return self._start(lambda cancel=None: book.import_sigma(path, cancel=cancel), "Importing Sigma rules…")
+
+    def _add_exception(self, finding: Optional[dict] = None) -> None:
+        dialog = ExceptionDialog(self._rule_names, finding, parent=self)
+        if dialog.exec():
+            hidden = self._service.rulebook.add_exception(dialog.entry())
+            self._rules_edited(f"Exception saved. {hidden} finding(s) removed.")
+
+    def _remove_exception(self) -> None:
+        row = self.exceptions_table.currentRow()
+        if 0 <= row < len(self._exceptions):
+            self._service.rulebook.remove_exception(self._exceptions[row].entry_id)
+            self._rules_edited("Exception removed. Press Scan all evidence to bring its findings back.")
 
     # ------------------------------------------------------------------ #
     # Data
@@ -203,14 +355,15 @@ class DetectionsPanel(QWidget):
         for level, tile in self.tiles.items():
             tile.set_value(counts[level])
 
-        techniques: dict[tuple, list[dict]] = {}
+        techniques: dict[str, list[dict]] = {}
         for row in open_rows:
             data = row["observed_data"]
             if data.get("mitre_technique"):
-                techniques.setdefault((data["mitre_technique"], data.get("mitre_name", "")), []).append(row)
+                techniques.setdefault(data["mitre_technique"], []).append(row)
         ordered = sorted(techniques.items(), key=lambda item: -len(item[1]))
         self.techniques_table.setRowCount(len(ordered))
-        for r, ((technique, name), rows) in enumerate(ordered):
+        for r, (technique, rows) in enumerate(ordered):
+            name = next((n for x in rows if (n := x["observed_data"].get("mitre_name"))), "")
             highest = min((x["severity"] for x in rows), key=lambda s: _LEVELS.index(s) if s in _LEVELS else 99)
             self.techniques_table.setItem(r, 0, QTableWidgetItem(technique))
             self.techniques_table.setItem(r, 1, QTableWidgetItem(name))
@@ -264,6 +417,10 @@ class DetectionsPanel(QWidget):
         rows = {index.row() for index in self.table.selectedIndexes()}
         row = next(iter(rows), -1)
         return self._visible[row] if 0 <= row < len(self._visible) else None
+
+    def show_finding_id(self, finding_id: str) -> bool:
+        """Select a finding by its permanent ID."""
+        return any(r["finding_id"] == finding_id and self.select_finding(r["id"]) for r in self._rows)
 
     def select_finding(self, row_id: int) -> bool:
         """Select a finding by its database ID, clearing filters that hide it."""
@@ -388,6 +545,8 @@ class DetectionsPanel(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self.scan_btn.setEnabled(not busy)
         self.demo_btn.setEnabled(not busy)
+        self.import_rules_btn.setEnabled(not busy)
+        self.download_rules_btn.setEnabled(not busy)
 
     def scan(self) -> Optional[str]:
         """Run every rule over all stored evidence."""
@@ -430,6 +589,9 @@ class DetectionsPanel(QWidget):
                 "Demo evidence loaded: a staged attack with made-up addresses. Remove it with the button above.", kind="ok"
             )
             self.capture_requested.emit(result)
+        elif isinstance(result, ImportResult):
+            self._rules_edited(f"{result.summary()} Press Scan all evidence to use them.")
+            return
         else:
             self.banner.set_notice(str(result), kind="ok")
         self.refresh()
@@ -439,7 +601,7 @@ class DetectionsPanel(QWidget):
         if job_id == self._job_id:
             self._job_id = None
             self._set_busy(False)
-            self.banner.set_notice(f"Scan failed: {error}", kind="danger")
+            self.banner.set_notice(f"That did not work: {error}", kind="danger")
 
     def _on_job_cancelled(self, job_id: str) -> None:
         if job_id == self._job_id:

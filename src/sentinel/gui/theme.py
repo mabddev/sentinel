@@ -60,6 +60,7 @@ def build_stylesheet(theme: str) -> str:
         QFrame#sidebar { border-right: 1px solid palette(mid); }
         QLabel#pageTitle { font-size: 20px; font-weight: 600; }
         QLabel#pageSubtitle { color: palette(placeholder-text); font-size: 12px; }
+        QLabel#storySummary { font-size: 14px; font-weight: 600; }
         QLabel#metricValue { font-size: 22px; font-weight: 600; }
         QLabel#metricLabel { font-size: 11px; color: palette(placeholder-text); }
         QLabel#brandTitle { font-size: 17px; font-weight: 700; letter-spacing: 2px; }
@@ -143,6 +144,10 @@ def build_stylesheet(theme: str) -> str:
         background-color: {t["surface"]};
         border: 1px solid {t["border"]};
         border-radius: 4px;
+    }}
+    QLabel#storySummary {{
+        font-size: 14px;
+        font-weight: 600;
     }}
     QLabel#metricValue {{
         font-size: 22px;

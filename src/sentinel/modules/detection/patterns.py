@@ -36,7 +36,9 @@ COMMANDS = (
      re.compile(r"\b(?:iex|invoke-expression)\b[^\n]{0,200}(?:downloadstring|invoke-webrequest|\biwr\b|https?://)"
                 r"|(?:downloadstring|\biwr\b)[^\n]{0,200}\|\s*(?:iex|invoke-expression)", _I)),
     ("Credential dumping tool", "critical", ("T1003", "OS Credential Dumping"),
-     re.compile(r"\bmimikatz\b|\bsekurlsa\b|\bprocdump\b[^\n]{0,80}\blsass\b|\bcomsvcs\.dll\b[^\n]{0,40}\bminidump\b", _I)),
+     re.compile(r"\bmimikatz\b|\bsekurlsa\b|\bprocdump(?:64)?\b[^\n]{0,80}\blsass\b|\bcomsvcs\.dll\b[^\n]{0,40}(?:\bminidump\b|#24)"
+                r"|\bntdsutil\b[^\n]{0,80}\bifm\b|\breg(?:\.exe)?\s+save\s+\"?hk(?:lm|ey_local_machine)\\(?:sam|security|system)\b"
+                r"|\b(?:outflank-)?dumpert\b|\b(?:rubeus|kekeo|lazagne|safetykatz|sharpdump|get-keepassdatabasekey|invoke-kerberoast)\b", _I)),
     ("Backup copies deleted", "critical", ("T1490", "Inhibit System Recovery"),
      re.compile(r"\bvssadmin(?:\.exe)?\b[^\n]{0,40}\bdelete\b|\bwbadmin\b[^\n]{0,40}\bdelete\b"
                 r"|\bbcdedit\b[^\n]{0,80}\brecoveryenabled\s+no\b", _I)),
@@ -48,11 +50,30 @@ COMMANDS = (
     ("System tool used to download", "high", ("T1105", "Ingress Tool Transfer"),
      re.compile(r"\bcertutil(?:\.exe)?\b[^\n]{0,80}-urlcache|\bbitsadmin\b[^\n]{0,80}/transfer"
                 r"|\b(?:mshta|regsvr32)(?:\.exe)?\b[^\n]{0,80}https?://", _I)),
+    ("Attack tool", "high", ("T1059.001", "PowerShell"),
+     re.compile(r"\binvoke-(?:bloodhound|userhunter|reflectivepeinjection|psinject|shellcode|wmimethod\s[^\n]{0,80}-computername|smbexec|"
+                r"dcsync|tokenmanipulation|loginprompt|sharefinder)\b|\bsharphound\b|\bpowersploit\b|\bwinpwnage\b|\bsharprdp\b", _I)),
+    ("Remote command with hidden output", "high", ("T1021.002", "SMB/Windows Admin Shares"),
+     re.compile(r"\bcmd(?:\.exe)?\"?\s+/q\s+/c\b[^\n]{0,400}\\\\(?:127\.0\.0\.1|localhost)\\\w+\$", _I)),
+    ("Network tunnel", "high", ("T1572", "Protocol Tunneling"),
+     re.compile(r"\b(?:plink|ssh)(?:\.exe)?\b[^\n]{0,120}\s-R\s+\S*\d+:|\bnetsh\b[^\n]{0,40}\bportproxy\s+add\b")),
+    ("Program run through a trusted Windows tool", "medium", ("T1218", "System Binary Proxy Execution"),
+     re.compile(r"\brundll32(?:\.exe)?\b[^\n]{0,80}(?:javascript:|(?:url|ieframe|shdocvw)\.dll\"?,\s*(?:openurl|fileprotocolhandler)|"
+                r"zipfldr\.dll\"?,\s*routethecall|(?:ie)?advpack\.dll\"?,\s*(?:launchinfsection|registerocx)|pcwutl\.dll)"
+                r"|\bpcalua(?:\.exe)?\"?\s+-a\b|\bvshadow\b[^\n]{0,40}-exec=|\bmavinject\b[^\n]{0,60}/injectrunning"
+                r"|\s/i:https?://|\bcmstp(?:\.exe)?\"?\s[^\n]{0,40}/s\b|\bwmic\b[^\n]{0,120}/format:\S*https?:"
+                r"|\bexplorer(?:\.exe)?\"?\s+/root,\"?[a-z]:\\|\s//?e:\s?(?:vbs|vbscript|jscript(?:\.encode)?|\{)", _I)),
+    ("Command run through WMI", "medium", ("T1047", "Windows Management Instrumentation"),
+     re.compile(r"\bwmic\b[^\n]{0,200}\bprocess\b[^\n]{0,20}\bcall\b[^\n]{0,10}\bcreate\b", _I)),
+    ("Event log cleared by command", "high", ("T1070.001", "Clear Windows Event Logs"),
+     re.compile(r"\bwevtutil(?:\.exe)?\"?\s+(?:cl|clear-log)\b|\bclear-eventlog\b", _I)),
+    ("Account made administrator", "high", ("T1098", "Account Manipulation"),
+     re.compile(r"\bnet1?(?:\.exe)?\"?\s+localgroup\s+\"?administrators\"?\s[^\n]{0,80}/add\b", _I)),
     ("Shell history erased", "medium", ("T1070.003", "Clear Command History"),
      re.compile(r"\bhistory\s+-c\b|\bunset\s+HISTFILE\b|(?:rm|shred)\b[^\n]{0,40}\.bash_history", _I)),
     ("Protection switched off", "high", ("T1562.001", "Disable or Modify Tools"),
      re.compile(r"set-mppreference[^\n]{0,80}-disable\w+\s+\$?true|\bsetenforce\s+0\b|\bufw\s+disable\b"
-                r"|\bnetsh\b[^\n]{0,60}\bstate\s+off\b|\bsystemctl\s+(?:stop|disable)\s+(?:auditd|firewalld|ufw)\b", _I)),
+                r"|\bnetsh\b[^\n]{0,60}\bstate\s+off\b|\bEnableLUA\b[^\n]{0,40}/d\s+(?:0x)?0\b|\bauditpol\b[^\n]{0,80}(?:/clear|:disable)|\bsystemctl\s+(?:stop|disable)\s+(?:auditd|firewalld|ufw)\b", _I)),
 )
 
 

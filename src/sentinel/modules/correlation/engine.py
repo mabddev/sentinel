@@ -102,9 +102,9 @@ class CorrelationEngine:
             groups: defaultdict[tuple, list[Finding]] = defaultdict(list)
             for finding in findings:
                 key = tuple(
-                    str(getattr(finding, f, "")) for f in rule.match_fields
+                    str(getattr(finding, f, None) or "") for f in rule.match_fields
                 )
-                if all(not v for v in key):
+                if not all(key):
                     continue
                 groups[key].append(finding)
 

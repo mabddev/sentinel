@@ -1,0 +1,44 @@
+name: Windows setup file
+
+# Push a tag such as v0.3.0 to publish a release with the setup file.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: |
+          python -m pip install PySide6-Essentials PyYAML evtx cx_Freeze
+          python packaging/windows/setup.py bdist_msi
+
+      - name: Install it and check that it works
+        shell: powershell
+        run: |
+          $msi = (Get-Item dist\*.msi).FullName
+          $setup = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\SENTINEL\SENTINEL.exe" -ArgumentList "--check" -Wait -PassThru
+          if ($app.ExitCode) { throw "SENTINEL failed its check" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: dist/*.msi
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create ${{ github.ref_name }} (Get-Item dist\*.msi).FullName --title "SENTINEL ${{ github.ref_name }}" --generate-notes

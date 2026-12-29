@@ -21,7 +21,7 @@ What you expected to happen.
 - Python version (`python3 --version`):
 - SENTINEL version (`sentinel --version`):
 - Install method (`install.sh`, `install.ps1`, `install.bat`, dev venv):
-- Optional tools installed (e.g., nmap, tshark, hashcat, scapy, python-evtx):
+- Optional tools installed (e.g., nmap, tshark, hashcat):
 
 ## Logs / error output
 Paste relevant output from the terminal or log file (please redact sensitive evidence, IPs, paths, or credentials).

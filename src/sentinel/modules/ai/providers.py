@@ -8,7 +8,7 @@ startup.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Union
 
 from sentinel.core.logging import get_logger
 
@@ -89,7 +89,7 @@ class AIProvider:
         *,
         evidence_references: Optional[list[str]] = None,
         consent: bool = False,
-        redact: bool = True,
+        redact: Union[bool, Redactor] = True,
     ) -> AIResponse:
         """Generate an AI response.
 

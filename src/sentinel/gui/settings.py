@@ -102,6 +102,9 @@ class SettingsPanel(QWidget):
         detection_layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         self.auto_detect_cb = QCheckBox("Scan logs and captures as soon as they are opened")
         detection_layout.addRow(self.auto_detect_cb)
+        self.auto_lists_cb = QCheckBox("Download Tor lists, threat lists, and detection rules")
+        self.auto_lists_cb.setToolTip("Gets public lists twice a day and the Sigma rules once. Nothing about your evidence is sent.")
+        detection_layout.addRow(self.auto_lists_cb)
         self.sensitivity_combo = QComboBox()
         self.sensitivity_combo.addItem("Low: fewer alerts", "low")
         self.sensitivity_combo.addItem("Normal", "normal")
@@ -172,6 +175,7 @@ class SettingsPanel(QWidget):
         if idx >= 0:
             self.log_level_combo.setCurrentIndex(idx)
         self.auto_detect_cb.setChecked(s.auto_detect)
+        self.auto_lists_cb.setChecked(s.auto_update_lists)
         self.sensitivity_combo.setCurrentIndex(max(0, self.sensitivity_combo.findData(s.detection_sensitivity)))
         self.db_path_edit.setText(s.database_path or "")
         effective = s.database_path or str(default_db_path())
@@ -185,6 +189,7 @@ class SettingsPanel(QWidget):
         s.theme = self.theme_combo.currentText()
         s.log_level = self.log_level_combo.currentText()
         s.auto_detect = self.auto_detect_cb.isChecked()
+        s.auto_update_lists = self.auto_lists_cb.isChecked()
         s.detection_sensitivity = self.sensitivity_combo.currentData()
         s.database_path = self.db_path_edit.text().strip()
         try:

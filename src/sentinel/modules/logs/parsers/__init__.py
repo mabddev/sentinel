@@ -2,14 +2,31 @@
 
 from __future__ import annotations
 
-from abc import abstractmethod
+import gzip
+import ipaddress
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO
 
-from sentinel.core.parser_registry import BaseParser as _BaseParser, ParseResult
-from sentinel.models.event import NormalizedEvent
+
+def open_log(file_path: Path) -> TextIO:
+    """Open a text log, whether or not it is gzip-compressed."""
+    opener = gzip.open if file_path.suffix.lower() == ".gz" else open
+    return opener(file_path, "rt", encoding="utf-8", errors="replace")  # type: ignore[return-value]
+
+
+def _recent_year(value: str) -> Optional[datetime]:
+    """Date a syslog time, which has no year, in the latest year that is not in the future."""
+    now = datetime.now(timezone.utc)
+    for year in range(now.year, now.year - 5, -1):  # 29 February needs a leap year
+        try:
+            when = datetime.strptime(f"{year} {value}", "%Y %b %d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if when <= now + timedelta(days=1):
+            return when
+    return None
 
 
 def parse_timestamp(value: Optional[str]) -> Optional[str]:
@@ -23,11 +40,13 @@ def parse_timestamp(value: Optional[str]) -> Optional[str]:
     value = value.strip()
     if not value:
         return None
+    value = re.sub(r"(:\d{2})\.\d+", r"\1", value)  # fractions of a second are not needed
     # Try common ISO 8601 forms.
     for fmt in (
         "%Y-%m-%dT%H:%M:%S%z",
         "%Y-%m-%dT%H:%M:%SZ",
         "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%z",
         "%Y-%m-%d %H:%M:%S",
     ):
         try:
@@ -37,14 +56,8 @@ def parse_timestamp(value: Optional[str]) -> Optional[str]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.isoformat()
-    # Syslog RFC 3164 omits the year; supply an explicit placeholder year
-    # (1900) to avoid Python 3.14+/3.15 deprecation warnings without fabricating
-    # the current year.
-    try:
-        dt = datetime.strptime(f"1900 {value}", "%Y %b %d %H:%M:%S")
-        return dt.replace(tzinfo=timezone.utc).isoformat()
-    except ValueError:
-        pass
+    if when := _recent_year(value):
+        return when.isoformat()
     # Fallback: return as-is so it can be inspected in raw_event.
     return value
 
@@ -69,21 +82,18 @@ def find_timestamp(line: str) -> Optional[str]:
     return None
 
 
-def extract_ips(text: Optional[str]) -> list[str]:
-    """Extract IPv4/IPv6 addresses from text (naive, best-effort)."""
-    if not text:
-        return []
-    import re
+_IP_RE = re.compile(r"(?<![\w.:])(?:(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\.\d)|[0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*)(?![\w])")
 
-    ipv4 = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
-    ipv6 = r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b"
-    found = re.findall(ipv4, text) + re.findall(ipv6, text)
-    # De-duplicate while preserving order.
-    seen: set[str] = set()
-    result: list[str] = []
-    for ip in found:
-        if ip not in seen:
-            seen.add(ip)
-            result.append(ip)
-    return result
+
+def extract_ips(text: Optional[str]) -> list[str]:
+    """Return the IPv4 and IPv6 addresses in ``text``, each once, in order."""
+    found: dict[str, None] = {}
+    for match in _IP_RE.findall(text or ""):
+        candidate = match.rstrip(".:") if not match.endswith("::") else match
+        try:
+            ipaddress.ip_address(candidate)  # clock times and MAC addresses look similar
+        except ValueError:
+            continue
+        found[candidate] = None
+    return list(found)
 

@@ -1,17 +1,17 @@
 """Log evidence importer for SENTINEL.
 
 Orchestrates parsing a file through the parser registry, computes the file's
-SHA-256 digest, and persists evidence metadata + normalized events to SQLite
-inside a single transaction.  Original evidence files are never modified.
-
-Per spec sections 6.3 (evidence provenance) and 7.4 (log analysis features).
+SHA-256 digest, and stores its details and events in SQLite in batches, so the
+size of a file is not limited by memory.  Evidence files are never modified.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
@@ -20,6 +20,9 @@ from sentinel.models.evidence import EvidenceRecord
 from sentinel.models.event import NormalizedEvent
 
 log = get_logger(__name__)
+
+BATCH_SIZE = 2000
+IMPORTING = "importing"
 
 
 class LogImporter:
@@ -68,8 +71,11 @@ class LogImporter:
             if parser is None:
                 raise ValueError(f"Unknown parser: {parser_name}")
 
-        result = self._registry.parse_file(file_path, parser=parser, cancel=cancel)
+        parser = parser or self._registry.detect(file_path)
+        if parser is None:
+            raise ValueError(f"SENTINEL cannot read this kind of file: {file_path.name}")
 
+        result = parser.new_result()
         evidence = EvidenceRecord(
             file_path=str(file_path),
             file_hash=file_hash,
@@ -77,82 +83,87 @@ class LogImporter:
             import_time=import_time,
             parser_name=result.parser_name,
             parser_version=result.parser_version,
-            record_count=result.record_count,
-            status="imported" if not result.diagnostics else "partial",
-            diagnostics=list(result.diagnostics),
+            record_count=0,
+            status=IMPORTING,
+            diagnostics=[],
         )
-
-        self._persist(evidence, result.events)
-        log.info(
-            "Imported %s (%s records, parser=%s, hash=%s)",
-            file_path, result.record_count, result.parser_name, file_hash[:12],
-        )
+        with get_connection(self._db_path) as conn:
+            evidence.id = insert_evidence(conn, evidence)
+            try:
+                events = parser.iter_events(file_path, result, cancel=cancel)
+                # Short transactions, so other parts of the app are not locked out.
+                while batch := list(islice(events, BATCH_SIZE)):
+                    conn.execute("BEGIN")
+                    insert_events(conn, evidence.id, batch)
+                    conn.execute("COMMIT")
+                    evidence.record_count += len(batch)
+                if cancel and cancel():
+                    raise ImportCancelled("Import cancelled; nothing was kept.")
+                evidence.diagnostics = list(result.diagnostics)
+                evidence.status = "partial" if result.diagnostics else "imported"
+                conn.execute(
+                    "UPDATE evidence SET record_count = ?, status = ?, diagnostics = ? WHERE id = ?",
+                    (evidence.record_count, evidence.status, "\n".join(evidence.diagnostics), evidence.id),
+                )
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                _forget(conn, evidence.id)
+                raise
+        log.info("Imported %s (%s records, parser=%s, hash=%s)",
+                 file_path, evidence.record_count, evidence.parser_name, file_hash[:12])
         return evidence
 
-    def _persist(self, evidence: EvidenceRecord, events: list[NormalizedEvent]) -> None:
-        """Persist evidence and events in a single transaction."""
-        with get_connection(self._db_path) as conn:
-            conn.execute("BEGIN")
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO evidence
-                        (file_path, file_hash, file_size, import_time,
-                         parser_name, parser_version, record_count, status, diagnostics)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        evidence.file_path,
-                        evidence.file_hash,
-                        evidence.file_size,
-                        evidence.import_time,
-                        evidence.parser_name,
-                        evidence.parser_version,
-                        evidence.record_count,
-                        evidence.status,
-                        "\n".join(evidence.diagnostics),
-                    ),
-                )
-                evidence_id = cur.lastrowid
 
-                for event in events:
-                    import json
-                    conn.execute(
-                        """
-                        INSERT INTO events
-                            (evidence_id, timestamp, platform, source, event_type,
-                             event_id, severity, source_ip, destination_ip,
-                             username, hostname, message, raw_event,
-                             source_specific, parser_name, parser_version,
-                             record_offset, line_number)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            evidence_id,
-                            event.timestamp,
-                            event.platform,
-                            event.source,
-                            event.event_type,
-                            event.event_id,
-                            event.severity,
-                            event.source_ip,
-                            event.destination_ip,
-                            event.username,
-                            event.hostname,
-                            event.message,
-                            json.dumps(event.raw_event, default=str),
-                            json.dumps(event.source_specific, default=str),
-                            event.parser_name,
-                            event.parser_version,
-                            event.record_offset,
-                            event.line_number,
-                        ),
-                    )
-                conn.execute("COMMIT")
-                evidence.id = evidence_id
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+class ImportCancelled(Exception):
+    """The user stopped an import."""
+
+
+def _forget(conn, evidence_id: int) -> None:
+    conn.execute("DELETE FROM events WHERE evidence_id = ?", (evidence_id,))
+    conn.execute("DELETE FROM evidence WHERE id = ?", (evidence_id,))
+
+
+def discard_unfinished(db_path: Path) -> None:
+    """Remove imports that were interrupted by a crash or shutdown."""
+    with get_connection(db_path) as conn:
+        for row in conn.execute("SELECT id FROM evidence WHERE status = ?", (IMPORTING,)).fetchall():
+            _forget(conn, row["id"])
+
+
+def insert_evidence(conn, evidence: EvidenceRecord) -> int:
+    """Store a file's details and return its ID."""
+    return conn.execute(
+        """
+        INSERT INTO evidence
+            (file_path, file_hash, file_size, import_time, parser_name, parser_version, record_count, status, diagnostics)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            evidence.file_path, evidence.file_hash, evidence.file_size, evidence.import_time, evidence.parser_name,
+            evidence.parser_version, evidence.record_count, evidence.status, "\n".join(evidence.diagnostics),
+        ),
+    ).lastrowid
+
+
+def insert_events(conn, evidence_id: int, events: Iterable[NormalizedEvent]) -> None:
+    """Store parsed events.  The caller manages the transaction."""
+    conn.executemany(
+        """
+        INSERT INTO events
+            (evidence_id, timestamp, platform, source, event_type, event_id, severity, source_ip, destination_ip,
+             username, hostname, message, raw_event, source_specific, parser_name, parser_version, record_offset, line_number)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            (
+                evidence_id, e.timestamp, e.platform, e.source, e.event_type, e.event_id, e.severity, e.source_ip,
+                e.destination_ip, e.username, e.hostname, e.message, json.dumps(e.raw_event, default=str),
+                json.dumps(e.source_specific, default=str), e.parser_name, e.parser_version, e.record_offset, e.line_number,
+            )
+            for e in events
+        ),
+    )
 
 
 def import_log_file(

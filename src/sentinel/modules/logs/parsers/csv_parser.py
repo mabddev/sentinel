@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Optional
+from typing import Iterator
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
@@ -29,7 +29,6 @@ _FIELD_MAP = {
     "type": "event_type",
     "eventid": "event_id",
     "event_id": "event_id",
-    "eventid": "event_id",
     "severity": "severity",
     "level": "severity",
     "src_ip": "source_ip",
@@ -64,46 +63,23 @@ class CsvParser(BaseParser):
             return 0.4
         return 0.0
 
-    def parse(self, file_path: Path, cancel=None) -> ParseResult:
-        events: list[NormalizedEvent] = []
-        diagnostics: list[str] = []
-
-        # Detect delimiter.
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            with file_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+            with file_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
                 sample = f.read(8192)
                 f.seek(0)
-                sniffer = csv.Sniffer()
                 try:
-                    dialect = sniffer.sniff(sample, delimiters=",\t|;")
+                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t|;")
                 except csv.Error:
                     dialect = csv.excel
-                reader = csv.DictReader(f, dialect=dialect)
-                fieldnames = reader.fieldnames or []
+                # NUL characters make the csv module stop with an error.
+                reader = csv.DictReader((line.replace("\0", "") for line in f), dialect=dialect)
                 for i, row in enumerate(reader, start=1):
                     if cancel and cancel():
-                        break
-                    try:
-                        events.append(self._row_to_event(row, file_path, line_number=i + 1))
-                    except Exception as exc:  # pragma: no cover - defensive
-                        diagnostics.append(f"Row {i}: parse error ({exc})")
-        except OSError as exc:
-            return ParseResult(
-                parser_name=self.name,
-                parser_version=self.version,
-                format_detected="csv",
-                diagnostics=[f"Cannot read {file_path}: {exc}"],
-            )
-        except Exception as exc:  # pragma: no cover - defensive
-            diagnostics.append(f"Unexpected error: {exc}")
-
-        return ParseResult(
-            events=events,
-            parser_name=self.name,
-            parser_version=self.version,
-            format_detected="csv",
-            diagnostics=diagnostics,
-        )
+                        return
+                    yield self._row_to_event(row, file_path, line_number=i + 1)
+        except (OSError, csv.Error) as exc:
+            result.note(f"Cannot read {file_path}: {exc}")
 
     def _row_to_event(self, row: dict, file_path: Path, **kwargs) -> NormalizedEvent:
         mapped: dict[str, str] = {}

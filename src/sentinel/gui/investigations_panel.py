@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -31,11 +33,13 @@ from PySide6.QtWidgets import (
 
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
+from sentinel.gui.story_view import StoryView
 from sentinel.gui.widgets import NoticeBanner, PageHeader, severity_item
 from sentinel.models.event import NormalizedEvent
 from sentinel.models.finding import Finding
 from sentinel.modules.correlation.engine import CorrelationEngine
 from sentinel.modules.correlation.reports import ReportExporter
+from sentinel.modules.correlation.story import Story, build_stories
 from sentinel.modules.correlation.timeline import InvestigationTimeline
 
 log = get_logger(__name__)
@@ -44,12 +48,15 @@ log = get_logger(__name__)
 class InvestigationsPanel(QWidget):
     """Findings, rule-based correlation, timeline, and report export workspace."""
 
+    finding_requested = Signal(str)  # finding ID
+
     def __init__(self, db_path: Path, parent=None):
         super().__init__(parent)
         self._db_path = Path(db_path)
         self._engine = CorrelationEngine()
         self._findings: list[Finding] = []
         self._events: list[NormalizedEvent] = []
+        self._stories: list[Story] = []
         self._setup_ui()
         self.refresh()
 
@@ -60,24 +67,40 @@ class InvestigationsPanel(QWidget):
 
         header = PageHeader(
             "Investigations",
-            "Correlate findings transparently, build a chronological timeline, and export evidence-backed reports.",
+            "Follow an attack from start to finish, see what belongs together, and export a report.",
         )
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.refresh)
-        self.correlate_btn = QPushButton("Run correlation")
-        self.correlate_btn.setObjectName("primaryButton")
-        self.correlate_btn.clicked.connect(self.run_correlation)
         header.add_action(self.refresh_btn)
-        header.add_action(self.correlate_btn)
         root.addWidget(header)
 
-        self.banner = NoticeBanner(
-            "Correlations are deterministic and rule-based. Observed facts are preserved separately from interpretations.",
-            kind="info",
-        )
+        self.banner = NoticeBanner("Click a step to see its evidence.", kind="info")
         root.addWidget(self.banner)
 
         self.tabs = QTabWidget()
+
+        # --- Attack story tab ---------------------------------------- #
+        story_tab = QWidget()
+        story_layout = QVBoxLayout(story_tab)
+        story_layout.setContentsMargins(8, 8, 8, 8)
+        chooser = QHBoxLayout()
+        self.story_box = QComboBox()
+        self.story_box.currentIndexChanged.connect(self._show_story)
+        chooser.addWidget(QLabel("Attack:"))
+        chooser.addWidget(self.story_box, stretch=1)
+        story_layout.addLayout(chooser)
+        self.story_summary = QLabel("")
+        self.story_summary.setObjectName("storySummary")
+        self.story_summary.setWordWrap(True)
+        self.story_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        story_layout.addWidget(self.story_summary)
+        self.story_view = StoryView()
+        self.story_view.step_chosen.connect(self.finding_requested)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(self.story_view)
+        story_layout.addWidget(area, stretch=1)
+        self.tabs.addTab(story_tab, "Attack story")
 
         # --- Findings tab -------------------------------------------- #
         findings_tab = QWidget()
@@ -88,7 +111,7 @@ class InvestigationsPanel(QWidget):
         self.findings_table = self._make_table(["Severity", "Confidence", "Category", "Title", "Source file", "Status", "Timestamp"])
         ft_layout.addWidget(self.findings_table, stretch=1)
 
-        add_box = QGroupBox("Record manual finding")
+        add_box = QGroupBox("Add your own finding")
         form = QFormLayout(add_box)
         row1 = QHBoxLayout()
         self.f_title = QLineEdit()
@@ -102,7 +125,7 @@ class InvestigationsPanel(QWidget):
         row1.addWidget(self.f_cat, stretch=1)
         row1.addWidget(self.f_sev)
         row1.addWidget(self.f_conf)
-        form.addRow("Title / Category / Severity / Conf:", row1)
+        form.addRow("Title, category, severity, confidence:", row1)
 
         row2 = QHBoxLayout()
         self.f_expl = QLineEdit()
@@ -117,13 +140,13 @@ class InvestigationsPanel(QWidget):
         row2.addWidget(self.f_ip, stretch=1)
         row2.addWidget(self.f_user, stretch=1)
         row2.addWidget(add_btn)
-        form.addRow("Explanation / IP / User:", row2)
+        form.addRow("Details, address, user:", row2)
         ft_layout.addWidget(add_box)
-        self.tabs.addTab(findings_tab, "Findings")
+        self.tabs.addTab(findings_tab, "All findings")
 
         # --- Correlations tab ---------------------------------------- #
-        self.clusters_table = self._make_table(["Severity", "Rule", "Title", "Finding count", "First seen", "Last seen", "Finding IDs"])
-        self.tabs.addTab(self.clusters_table, "Correlations")
+        self.clusters_table = self._make_table(["Severity", "What they share", "Findings", "First seen", "Last seen", "Titles"])
+        self.tabs.addTab(self.clusters_table, "Related findings")
 
         # --- Timeline tab -------------------------------------------- #
         tl_tab = QWidget()
@@ -245,6 +268,8 @@ class InvestigationsPanel(QWidget):
             for c, v in enumerate(vals):
                 self.findings_table.setItem(i, c, severity_item(v) if c == 0 else QTableWidgetItem(v))
         self._rebuild_timeline()
+        self.run_correlation()
+        self._refresh_stories()
 
     def _add_manual_finding(self) -> None:
         title = self.f_title.text().strip()
@@ -283,23 +308,33 @@ class InvestigationsPanel(QWidget):
         self.banner.set_notice(f"Added finding '{title}'.", kind="ok")
 
     def run_correlation(self) -> int:
+        """Group findings that share an address, user, or computer."""
         clusters = self._engine.correlate(self._findings)
+        titles = {f.finding_id: f.title for f in self._findings}
         self.clusters_table.setRowCount(len(clusters))
         for i, c in enumerate(clusters):
-            vals = [
-                c.severity,
-                c.rule_id,
-                c.title,
-                str(len(c.finding_ids)),
-                c.first_seen or "",
-                c.last_seen or "",
-                ", ".join(c.finding_ids),
-            ]
+            names = "; ".join(titles.get(f, f) for f in c.finding_ids[:20])
+            vals = [c.severity, c.title, str(len(c.finding_ids)), c.first_seen or "", c.last_seen or "", names]
             for col, v in enumerate(vals):
-                self.clusters_table.setItem(i, col, QTableWidgetItem(v))
-        self.tabs.setCurrentIndex(1)
-        self.banner.set_notice(f"Correlation complete: {len(clusters)} cluster(s) found.", kind="ok")
+                self.clusters_table.setItem(i, col, severity_item(v) if col == 0 else QTableWidgetItem(v))
         return len(clusters)
+
+    def _refresh_stories(self) -> None:
+        chosen = self.story_box.currentText()
+        self._stories = build_stories(self._findings)
+        self.story_box.blockSignals(True)
+        self.story_box.clear()
+        self.story_box.addItems([s.title for s in self._stories])
+        self.story_box.setCurrentIndex(max(0, self.story_box.findText(chosen)) if self._stories else -1)
+        self.story_box.setEnabled(bool(self._stories))
+        self.story_box.blockSignals(False)
+        self._show_story()
+
+    def _show_story(self) -> None:
+        index = self.story_box.currentIndex()
+        story = self._stories[index] if 0 <= index < len(self._stories) else None
+        self.story_summary.setText(story.summary if story else "")
+        self.story_view.set_story(story)
 
     def _rebuild_timeline(self) -> None:
         tl = InvestigationTimeline()
@@ -335,7 +370,13 @@ class InvestigationsPanel(QWidget):
                 }
                 for c in clusters
             ],
-            "event_count": len(self._events),
+            "stories": [
+                {"summary": s.summary, "severity": s.severity, "steps": [
+                    {"time": f"{x.time:%Y-%m-%d %H:%M:%S}", "stage": x.label, "severity": x.finding.severity, "title": x.finding.title}
+                    for x in s.steps
+                ]}
+                for s in self._stories
+            ],
         }
         if fmt == "json":
             path = exporter.export_json(payload, name)

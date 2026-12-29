@@ -7,7 +7,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Union
 
 from sentinel.models.finding import Finding
 
@@ -61,6 +61,22 @@ _RULE_LIST = (
          "A user repeatedly failed to gain administrator rights."),
     Rule("SEN-L015", "Direct root login", "root_login", "T1078.003", "Local Accounts", "logs",
          "Root logged in over the network. Prefer named accounts with sudo, and confirm this login."),
+    Rule("SEN-L016", "Theft of passwords or tickets", "credential_theft", "T1003", "OS Credential Dumping", "logs",
+         "Someone may have the passwords of this computer or domain. Isolate the computer and change the passwords."),
+    Rule("SEN-L017", "Code injection", "code_injection", "T1055", "Process Injection", "logs",
+         "Malware hides inside other programs. Debuggers and some security tools do this too, so check the source program."),
+    Rule("SEN-L018", "Malware found by antivirus", "malware", "T1204", "User Execution", "logs",
+         "Check that the file was removed, where it came from, and what ran before it was found."),
+    Rule("SEN-L019", "Command tool started by an unusual program", "suspicious_process", "T1059", "Command and Scripting Interpreter", "logs",
+         "Documents, web servers, and help files rarely start command tools for a good reason. Check the command."),
+    Rule("SEN-L020", "Suspicious autostart or settings change", "persistence", "T1547", "Boot or Logon Autostart Execution", "logs",
+         "The change can start a program by itself or raise its rights. Check the program and who made the change."),
+    Rule("SEN-L021", "Remote control through file shares", "lateral_movement", "T1021.002", "SMB/Windows Admin Shares", "logs",
+         "Attackers move between computers this way, and administrators use the same tools. Confirm who did it."),
+    Rule("SEN-L022", "Unusual way to log in", "unusual_login", "T1550", "Use Alternate Authentication Material", "logs",
+         "The login did not take the normal route. Confirm it with the account's owner."),
+    Rule("SEN-L023", "Renamed system tool", "masquerading", "T1036.003", "Rename System Utilities", "logs",
+         "Renaming a tool helps it to go unnoticed. Check where the file is and who started it."),
     Rule("SEN-N001", "Port scan", "port_scan", "T1046", "Network Service Discovery", "network",
          "One host tried many ports on another, usually to find services to attack."),
     Rule("SEN-N002", "Host sweep", "host_sweep", "T1018", "Remote System Discovery", "network",
@@ -88,7 +104,7 @@ RULES: dict[str, Rule] = {rule.rule_id: rule for rule in _RULE_LIST}
 
 
 def make_finding(
-    rule_id: str,
+    rule_id: Union[str, Rule],
     scope: str,
     key: Iterable[Any],
     *,
@@ -103,7 +119,8 @@ def make_finding(
     technique: Optional[tuple[str, str]] = None,
 ) -> Finding:
     """Build a finding whose ID is the same each time the evidence is scanned."""
-    rule = RULES[rule_id]
+    rule = rule_id if isinstance(rule_id, Rule) else RULES[rule_id]
+    rule_id = rule.rule_id
     digest = hashlib.sha256("|".join([rule_id, scope, *map(str, key)]).encode("utf-8", "replace")).hexdigest()[:20]
     technique_id, technique_name = technique or (rule.technique, rule.technique_name)
     return Finding(

@@ -1,7 +1,7 @@
-"""Offline threat-intelligence matching and optional enrichment for SENTINEL.
+"""Threat lists, online lookups, and matching for SENTINEL.
 
-All local matching runs against SQLite tables without network access.  The
-optional VirusTotal enrichment adapter is strictly opt-in and requires
+Lists are downloaded from public sources and matched in SQLite.  The optional
+VirusTotal enrichment adapter is strictly opt-in and requires
 explicit consent and an API key supplied via an environment variable.
 """
 

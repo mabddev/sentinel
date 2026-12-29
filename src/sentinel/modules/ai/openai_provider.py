@@ -8,13 +8,13 @@ needed and never stored.  Subclasses only describe their wire format.
 from __future__ import annotations
 
 import urllib.parse
-from typing import Optional
+from typing import Optional, Union
 
 from sentinel.core.logging import get_logger
 from sentinel.core.session_keys import get_key
 from sentinel.modules.ai.http_client import AICommunicationError, get_json, post_json
 from sentinel.modules.ai.providers import SYSTEM_GUARD, AIProvider, AIProviderConfig, AIResponse
-from sentinel.modules.ai.redaction import redact_sensitive_text
+from sentinel.modules.ai.redaction import Redactor, redact_sensitive_text
 
 log = get_logger(__name__)
 
@@ -78,7 +78,7 @@ class HostedProvider(AIProvider):
         *,
         evidence_references: Optional[list[str]] = None,
         consent: bool = False,
-        redact: bool = True,
+        redact: Union[bool, Redactor] = True,
     ) -> AIResponse:
         refs = list(evidence_references or [])
         model = self.config.model if self.config else None
@@ -86,7 +86,7 @@ class HostedProvider(AIProvider):
         def failed(error: Optional[str], summary: Optional[list[str]] = None) -> AIResponse:
             return AIResponse(
                 text="", provider=self.provider_id, model=model, evidence_references=refs,
-                consent_obtained=False, redacted=redact, redaction_summary=summary or [], error=error,
+                consent_obtained=False, redacted=bool(redact), redaction_summary=summary or [], error=error,
             )
 
         if not consent and self.requires_consent():
@@ -125,7 +125,7 @@ class HostedProvider(AIProvider):
             evidence_references=refs,
             is_hypothesis=True,
             consent_obtained=True,
-            redacted=redact,
+            redacted=bool(redact),
             redaction_summary=summary,
         )
 
