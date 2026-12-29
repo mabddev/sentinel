@@ -349,7 +349,7 @@ class ToolCenterPanel(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         self.save_findings_btn = QPushButton("Save to investigation")
-        self.save_findings_btn.setToolTip("Adds these findings to the Investigations page and reports.")
+        self.save_findings_btn.setToolTip("Adds these findings to the Detections page, the timeline, and reports.")
         self.save_findings_btn.clicked.connect(self.save_findings)
         self.export_btn = QPushButton("Export…")
         self.export_btn.clicked.connect(self._export_dialog)

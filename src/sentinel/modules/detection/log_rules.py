@@ -14,7 +14,8 @@ from sentinel.models.finding import Finding
 from sentinel.modules.detection.common import Rule, densest_window, iso, make_finding, threshold
 from sentinel.modules.detection.patterns import SCANNER_AGENTS, match_command, match_web_attack
 from sentinel.modules.detection.rulebook import RuleSet
-from sentinel.modules.detection.windows_rules import Match, event_severity, match_windows
+from sentinel.modules.detection.windows_common import Match
+from sentinel.modules.detection.windows_rules import event_severity, match_windows
 from sentinel.modules.logs.parsers import find_timestamp
 
 FAILURE_WINDOW = 600.0  # seconds

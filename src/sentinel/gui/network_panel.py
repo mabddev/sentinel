@@ -2,8 +2,7 @@
 
 Uses the built-in streaming :class:`~sentinel.modules.network.PcapParser` on a
 background thread to inspect PCAP/PCAPNG captures without requiring Scapy or
-TShark, and scans them for suspicious activity.  Also provides an IP/domain indicator extractor backed by
-:mod:`sentinel.modules.network.extraction`.
+TShark, and scans them for suspicious activity.
 """
 
 from __future__ import annotations
@@ -18,8 +17,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
-    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -32,10 +29,8 @@ from sentinel.core.database import get_connection
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
-from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader
 from sentinel.modules.detection.service import DetectionService, scan_note
-from sentinel.modules.network.extraction import extract_domains, extract_ips
 from sentinel.modules.network.pcap_parser import PcapParseResult, PcapParser
 
 log = get_logger(__name__)
@@ -44,7 +39,7 @@ MAX_ROWS = 2000  # shown per table; every record is still scanned and saved
 
 
 class NetworkPanel(QWidget):
-    """Packet capture inspection and indicator extraction workspace."""
+    """Packet capture inspection workspace."""
 
     data_changed = Signal()
     finished = Signal()  # reading ended, whatever the outcome
@@ -114,12 +109,10 @@ class NetworkPanel(QWidget):
         self.tabs.addTab(self.conv_table, "Conversations")
 
         # DNS queries
-        self.dns_table = self._make_table(["Timestamp", "Query name", "Type", "Source IP", "Dest IP"])
-        self.tabs.addTab(self.dns_table, "DNS queries")
 
         # Web requests and TLS server names
-        self.web_table = self._make_table(["Timestamp", "Kind", "Source IP", "Dest IP", "Host", "Request", "User agent"])
-        self.tabs.addTab(self.web_table, "Web and TLS")
+        self.web_table = self._make_table(["Timestamp", "Kind", "Source IP", "Dest IP", "Name", "Request", "User agent"])
+        self.tabs.addTab(self.web_table, "DNS and web")
 
         # Packets (capped display for low-resource safety)
         self.pkt_table = self._make_table(["Timestamp", "Source IP", "Dest IP", "Protocol", "Length", "DNS"])
@@ -128,32 +121,6 @@ class NetworkPanel(QWidget):
         # Saved captures
         self.saved_table = self._make_table(["File", "Packets", "Start", "End", "SHA-256", "Imported", "Diagnostics"])
         self.tabs.addTab(self.saved_table, "Saved captures")
-
-        # Indicator extractor utility
-        extract_tab = QWidget()
-        ex_layout = QVBoxLayout(extract_tab)
-        ex_layout.setContentsMargins(10, 10, 10, 10)
-        ex_layout.setSpacing(8)
-        ex_layout.addWidget(QLabel("Paste log lines, headers, or notes to extract valid IPv4 addresses and domains:"))
-        self.extract_input = QPlainTextEdit()
-        self.extract_input.setFont(make_mono_font())
-        self.extract_input.setPlaceholderText("e.g. GET https://suspicious.example/path from 192.0.2.10 (invalid 999.9.9.9 ignored)")
-        ex_layout.addWidget(self.extract_input, stretch=1)
-
-        ex_btn_row = QHBoxLayout()
-        self.extract_btn = QPushButton("Extract indicators")
-        self.extract_btn.setObjectName("primaryButton")
-        self.extract_btn.clicked.connect(self._run_extract)
-        ex_btn_row.addStretch(1)
-        ex_btn_row.addWidget(self.extract_btn)
-        ex_layout.addLayout(ex_btn_row)
-
-        self.extract_output = QPlainTextEdit()
-        self.extract_output.setReadOnly(True)
-        self.extract_output.setFont(make_mono_font())
-        self.extract_output.setPlaceholderText("Extracted IPs and domains will appear here.")
-        ex_layout.addWidget(self.extract_output, stretch=1)
-        self.tabs.addTab(extract_tab, "Extract indicators")
 
         root.addWidget(self.tabs, stretch=1)
 
@@ -281,24 +248,19 @@ class NetworkPanel(QWidget):
             for col, v in enumerate(vals):
                 self.conv_table.setItem(r, col, QTableWidgetItem(v))
 
-        web = result.http_requests[:MAX_ROWS]
-        self.web_table.setRowCount(len(web))
-        for r, w in enumerate(web):
-            for col, key in enumerate(("timestamp", "kind", "src_ip", "dst_ip", "host", "request", "user_agent")):
-                self.web_table.setItem(r, col, QTableWidgetItem(w.get(key) or ""))
-
-        dns = result.dns_queries[:MAX_ROWS]
-        self.dns_table.setRowCount(len(dns))
-        for r, d in enumerate(dns):
-            vals = [
-                d.get("timestamp") or "",
-                d.get("query_name") or "",
-                d.get("query_type") or "",
-                d.get("src_ip") or "",
-                d.get("dst_ip") or "",
-            ]
-            for col, v in enumerate(vals):
-                self.dns_table.setItem(r, col, QTableWidgetItem(v))
+        names = [
+            (w.get("timestamp"), w.get("kind"), w.get("src_ip"), w.get("dst_ip"), w.get("host"), w.get("request"), w.get("user_agent"))
+            for w in result.http_requests[:MAX_ROWS]
+        ]
+        names += [
+            (q.get("timestamp"), "DNS", q.get("src_ip"), q.get("dst_ip"), q.get("query_name"), q.get("query_type"), "")
+            for q in result.dns_queries[:MAX_ROWS]
+        ]
+        names.sort(key=lambda row: row[0] or "")
+        self.web_table.setRowCount(len(names))
+        for r, row in enumerate(names):
+            for col, value in enumerate(row):
+                self.web_table.setItem(r, col, QTableWidgetItem(value or ""))
 
         display_packets = result.packets[:MAX_ROWS]
         self.pkt_table.setRowCount(len(display_packets))
@@ -417,16 +379,3 @@ class NetworkPanel(QWidget):
                     self.saved_table.setItem(r, c, QTableWidgetItem(v))
         except Exception:
             log.debug("Could not load saved captures", exc_info=True)
-
-    def _run_extract(self) -> None:
-        text = self.extract_input.toPlainText()
-        ips = extract_ips(text)
-        domains = extract_domains(text)
-        lines = [
-            f"IPv4 addresses ({len(ips)}):",
-            *(f"  {ip}" for ip in ips),
-            "",
-            f"Domains ({len(domains)}):",
-            *(f"  {d}" for d in domains),
-        ]
-        self.extract_output.setPlainText("\n".join(lines))

@@ -1,7 +1,9 @@
-"""Forms for the user's own detection rules and exceptions."""
+"""Forms for the user's own rules, exceptions, and findings."""
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
 from typing import Optional
 
 from PySide6.QtWidgets import (
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sentinel.models.finding import Finding
 from sentinel.modules.detection.rulebook import (
     EXCEPTION_FIELDS,
     GROUP_FIELDS,
@@ -140,3 +143,38 @@ class ExceptionDialog(_FormDialog):
 
     def problem(self) -> Optional[str]:
         return self.entry().problem()
+
+
+class FindingDialog(_FormDialog):
+    """Records something the user noticed."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__("Add a finding", "Record something you noticed yourself. It appears in the story, timeline, and report.", parent)
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("Unknown USB stick found at the server")
+        self.severity_box = _combo({s: s.capitalize() for s in SEVERITIES}, "medium")
+        self.confidence_box = _combo({c: c.capitalize() for c in ("low", "medium", "high")}, "medium")
+        self.category_edit = QLineEdit("manual_note")
+        self.details_edit = QLineEdit()
+        self.address_edit = QLineEdit()
+        self.user_edit = QLineEdit()
+        self.form.addRow("Title:", self.title_edit)
+        self.form.addRow("Severity:", self.severity_box)
+        self.form.addRow("Confidence:", self.confidence_box)
+        self.form.addRow("Category:", self.category_edit)
+        self.form.addRow("Details:", self.details_edit)
+        self.form.addRow("Source IP (optional):", self.address_edit)
+        self.form.addRow("Username (optional):", self.user_edit)
+
+    def finding(self) -> Finding:
+        now = datetime.now(timezone.utc).isoformat()
+        observed = {"source_ip": self.address_edit.text().strip(), "username": self.user_edit.text().strip()}
+        return Finding(
+            finding_id=f"manual-{uuid.uuid4().hex[:10]}", category=self.category_edit.text().strip() or "manual_note",
+            severity=self.severity_box.currentData(), confidence=self.confidence_box.currentData(),
+            title=self.title_edit.text().strip(), explanation=self.details_edit.text().strip(),
+            observed_data={k: v for k, v in observed.items() if v}, timestamp=now,
+        )
+
+    def problem(self) -> Optional[str]:
+        return None if self.title_edit.text().strip() else "Enter a title."

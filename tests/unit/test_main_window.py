@@ -109,7 +109,6 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
     from sentinel.gui.config_builder_panel import ConfigBuilderPanel
     from sentinel.gui.dashboard import Dashboard
     from sentinel.gui.detections_panel import DetectionsPanel
-    from sentinel.gui.hash_panel import HashPanel
     from sentinel.gui.investigations_panel import InvestigationsPanel
     from sentinel.gui.logs.log_viewer import LogViewer
     from sentinel.gui.monitor_panel import MonitorPanel
@@ -132,7 +131,6 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
             "monitor": MonitorPanel,
             "logs": LogViewer,
             "network": NetworkPanel,
-            "hashes": HashPanel,
             "intelligence": ThreatIntelPanel,
             "config": ConfigBuilderPanel,
             "tools": ToolCenterPanel,
@@ -163,17 +161,17 @@ def test_config_builder_panel_preview_and_diff(qapp, tmp_path):
         _cleanup(qapp, panel)
 
 
-def test_hash_panel_identifies_hashes(qapp):
-    from sentinel.gui.hash_panel import HashPanel
+def test_text_search_finds_indicators_and_hash_formats(qapp, tmp_path):
+    from sentinel.gui.threat_intel_panel import ThreatIntelPanel
 
-    panel = HashPanel()
+    init_database(tmp_path / "sentinel.db")
+    panel = ThreatIntelPanel(tmp_path / "sentinel.db")
     try:
-        panel.hash_input.setPlainText("5d41402abc4b2a76b9719d911017c592\nnot-a-hash")
-        panel._run_identify()
-        assert panel.id_table.rowCount() == 2
-        assert "MD5" in panel.id_table.item(0, 3).text()
-        assert panel.id_table.item(0, 2).text() == "Yes"
-        assert "Unrecognized" in panel.id_table.item(1, 3).text()
+        panel.text_edit.setPlainText("GET https://bad.example/x from 8.8.8.8\nbob:5d41402abc4b2a76b9719d911017c592\nnot-a-hash 999.1.1.1")
+        assert panel.search_text() == 3
+        rows = [[panel.text_table.item(r, c).text() for c in range(3)] for r in range(3)]
+        assert rows[0] == ["Address", "8.8.8.8", "Public"] and rows[1][:2] == ["Domain", "bad.example"]
+        assert rows[2] == ["Hash", "5d41402abc4b2a76b9719d911017c592", "Could be MD5, MD4, NTLM"]
     finally:
         _cleanup(qapp, panel)
 
@@ -200,7 +198,8 @@ def test_threat_intel_panel_import_and_match(qapp, tmp_path):
         assert panel.import_tor_file(tor_file) == 1
         assert panel.import_ioc_file(ioc_file) == 1
         assert panel.run_local_match() == 1
-        assert panel.matches_table.rowCount() == 1
+        lists = {panel.matches_table.item(r, 1).text() for r in range(panel.matches_table.rowCount())}
+        assert lists == {"Threat list", "Tor list"} and panel.entries_table.rowCount() == 2
     finally:
         _cleanup(qapp, panel)
 

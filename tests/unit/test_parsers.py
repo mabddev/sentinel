@@ -133,13 +133,17 @@ def test_sha256_file_deterministic(tmp_path):
     assert len(h1) == 64
 
 
-def test_damaged_evtx_and_missing_reader_are_explained(tmp_path, monkeypatch):
+def test_damaged_evtx_is_explained_by_both_readers(tmp_path, monkeypatch):
+    from sentinel.modules.logs.parsers.evtx_reader import PyEvtxParser as OwnReader
+
     path = tmp_path / "test.evtx"
     path.write_bytes(b"ElfFile" + b"\x00" * 100)
     result = build_default_registry().parse_file(path)
     assert result.parser_name == "windows.evtx" and result.record_count == 0 and result.diagnostics
-    monkeypatch.setattr("sentinel.modules.logs.parsers.evtx_parser.PyEvtxParser", None)
-    assert "pip install evtx" in EvtxParser().parse(path).diagnostics[0]
+    monkeypatch.setattr("sentinel.modules.logs.parsers.evtx_parser.PyEvtxParser", OwnReader)
+    assert EvtxParser().parse(path).diagnostics
+    path.write_bytes(b"ElfFile\x00" + b"\x00" * 100)
+    assert "cut off" in EvtxParser().parse(path).diagnostics[0]
 
 
 def test_windows_xml_detect(tmp_path):

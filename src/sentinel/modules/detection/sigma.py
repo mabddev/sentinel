@@ -17,12 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-import yaml
-
 MAX_RULE_BYTES = 256 * 1024
 MAX_RULES = 20_000
 LEVELS = {"informational": "info", "low": "low", "medium": "medium", "high": "high", "critical": "critical"}
-_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # Sigma log categories -> (part of the Windows channel name, event IDs)
 _SYSMON_CATEGORIES = {
@@ -397,9 +394,12 @@ def compile_rule(document: Any) -> SigmaRule:
 
 def read_rule_files(path: Path) -> Iterator[tuple[str, Any]]:
     """Yield ``(name, document or SigmaError)`` for a rule file, folder, or ZIP archive."""
+    import yaml  # needed only here; the web app gets rules that are already converted
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     for name, text in _rule_texts(path):
         try:
-            documents = [d for d in yaml.load_all(text, Loader=_LOADER) if d is not None]
+            documents = [d for d in yaml.load_all(text, Loader=loader) if d is not None]
         except (yaml.YAMLError, ValueError, RecursionError) as exc:
             yield name, SigmaError(f"invalid YAML: {' '.join(str(exc).split())[:200]}")
             continue

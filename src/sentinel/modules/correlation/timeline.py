@@ -62,7 +62,7 @@ class InvestigationTimeline:
                 TimelineEntry(
                     timestamp=event.timestamp,
                     type="event",
-                    title=f"{event.event_type or 'event'} — {event.event_id or ''}".strip(" -"),
+                    title=" ".join(filter(None, (event.event_type or "Event", event.event_id))),
                     description=event.message or "",
                     source=event.parser_name or "unknown",
                     reference_id=f"event:{event.source_file}:{event.line_number or 0}",

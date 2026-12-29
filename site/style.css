@@ -1,0 +1,44 @@
+/* Shared by the website and the web app. */
+:root {
+  --ink: #142033; --soft: #536179; --line: #d5dce8; --paper: #f4f6fa; --card: #ffffff; --tint: #e6edfb;
+  --blue: #1f5fd8; --blue-ink: #ffffff; --night: #142033; --night-text: #dbe4f3; --night-soft: #93a4c0;
+  --critical: #c81e4a; --high: #c2500a; --medium: #946200; --low: #2b6cb0; --info: #5b6779;
+  --ok: #15803d;
+  --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, "Helvetica Neue", "Noto Sans", sans-serif;
+  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e7edf7; --soft: #a3b1c8; --line: #2c3a52; --paper: #0f1826; --card: #172235; --tint: #1f3154;
+    --blue: #7db0ff; --blue-ink: #0d1626; --night: #0a111c;
+    --critical: #ff7d9c; --high: #ff9d5c; --medium: #eabb4d; --low: #7db8f5; --info: #a3b1c8; --ok: #5fce87;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans); }
+a { color: var(--blue); }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.button {
+  display: inline-block; padding: .55rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--card);
+  color: var(--ink); font: 600 .95rem/1.3 var(--sans); text-decoration: none; cursor: pointer;
+}
+.button:hover { border-color: var(--blue); }
+.button.main { background: var(--blue); border-color: var(--blue); color: var(--blue-ink); }
+.button.main:hover { filter: brightness(1.08); }
+.button:disabled { opacity: .5; cursor: default; }
+.critical { color: var(--critical); } .high { color: var(--high); } .medium { color: var(--medium); }
+.low { color: var(--low); } .info { color: var(--info); }
+
+/* One attack, step by step */
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps li { position: relative; padding: 0 0 1.1rem 1.6rem; }
+.steps li::before {
+  content: ""; position: absolute; left: 0; top: .42rem; width: .75rem; height: .75rem; border-radius: 50%; background: currentColor;
+}
+.steps li::after { content: ""; position: absolute; left: .325rem; top: 1.35rem; bottom: -.2rem; width: 2px; background: var(--line); }
+.steps li:last-child::after { display: none; }
+.steps .what { display: block; color: var(--ink); font-weight: 600; }
+.steps .when { display: block; color: var(--soft); font-size: .88rem; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }

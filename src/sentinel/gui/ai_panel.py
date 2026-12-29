@@ -1,12 +1,11 @@
-"""AI Assistant & Plugin Ecosystem panel for SENTINEL.
+"""AI Assistant panel for SENTINEL.
 
 A chat that can look through SENTINEL's findings, files, and pages to answer,
-with consent and redaction controls, provider setup, and plugin manifests.
+with consent and redaction controls, and provider setup.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional, Union
 
 from PySide6.QtWidgets import (
@@ -15,14 +14,10 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -39,7 +34,6 @@ from sentinel.modules.ai.openai_provider import HYPOTHESIS_PREFIX
 from sentinel.modules.ai.providers import AIResponse
 from sentinel.modules.ai.redaction import Redactor
 from sentinel.modules.ai.registry import build_default_registry as build_ai_registry
-from sentinel.modules.plugins import discover_plugins, user_plugins_dir
 
 log = get_logger(__name__)
 
@@ -59,14 +53,13 @@ def _describe(args: dict) -> str:
 
 
 class AIAssistantPanel(QWidget):
-    """Optional AI hypothesis assistant and plugin manifest registry viewer."""
+    """Optional AI assistant."""
 
     def __init__(
         self,
         job_manager: Optional[JobManager] = None,
         parent=None,
         *,
-        plugins_dir: Optional[Path] = None,
         config: Optional[ConfigService] = None,
         workspace: Optional[AIWorkspace] = None,
     ):
@@ -88,7 +81,6 @@ class AIAssistantPanel(QWidget):
             for provider_id, options in config.settings.ai_options.items():
                 known = {k: str(v) for k, v in options.items() if k in ("base_url", "model", "api_key_env")}
                 self._ai_registry.configure_provider(provider_id, **known)
-        self._plugins_dir = plugins_dir or user_plugins_dir()
         self._discovery_errors: list[str] = []
         self._ai_job_id: Optional[str] = None
         self._models_job_id: Optional[str] = None
@@ -97,7 +89,6 @@ class AIAssistantPanel(QWidget):
         self._job_manager.job_cancelled.connect(self._on_job_cancelled)
         self._setup_ui()
         self._refresh_providers()
-        self._refresh_plugins()
 
     def _setup_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -115,49 +106,6 @@ class AIAssistantPanel(QWidget):
 
         self.tabs.addTab(self._build_chat_tab(), "Assistant")
         self.tabs.addTab(self._build_provider_tab(), "Provider")
-
-        # --- Plugins tab --------------------------------------------- #
-        plugins_tab = QWidget()
-        pl_layout = QVBoxLayout(plugins_tab)
-        pl_layout.setContentsMargins(10, 10, 10, 10)
-        pl_layout.setSpacing(8)
-        pl_layout.addWidget(
-            NoticeBanner(
-                "Discovered plugins are metadata-only; SENTINEL never executes third-party plugin code. "
-                "Plugins with system access, network, admin, or root permissions require explicit approval before enabling.",
-                kind="info",
-            )
-        )
-        self.plugin_errors_label = QLabel("")
-        self.plugin_errors_label.setObjectName("pageSubtitle")
-        self.plugin_errors_label.setWordWrap(True)
-        pl_layout.addWidget(self.plugin_errors_label)
-
-        self.plugins_table = QTableWidget(0, 6)
-        self.plugins_table.setHorizontalHeaderLabels(
-            ["Plugin ID", "Version", "Platforms", "Permissions", "Third-party", "Status"]
-        )
-        self.plugins_table.verticalHeader().setVisible(False)
-        self.plugins_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.plugins_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.plugins_table.setAlternatingRowColors(True)
-        self.plugins_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.plugins_table.horizontalHeader().setStretchLastSection(True)
-        pl_layout.addWidget(self.plugins_table, stretch=1)
-        self.plugins_empty = QLabel("No plugins are currently registered. Core analysis requires no plugins.")
-        self.plugins_empty.setObjectName("pageSubtitle")
-        pl_layout.addWidget(self.plugins_empty)
-
-        pl_btn_row = QHBoxLayout()
-        pl_btn_row.addStretch(1)
-        self.plugin_rescan_btn = QPushButton("Rescan plugins")
-        self.plugin_rescan_btn.clicked.connect(self._refresh_plugins)
-        self.plugin_enable_btn = QPushButton("Enable selected")
-        self.plugin_enable_btn.clicked.connect(self._enable_selected_plugin)
-        pl_btn_row.addWidget(self.plugin_rescan_btn)
-        pl_btn_row.addWidget(self.plugin_enable_btn)
-        pl_layout.addLayout(pl_btn_row)
-        self.tabs.addTab(plugins_tab, "Plugins")
 
         root.addWidget(self.tabs, stretch=1)
 
@@ -506,55 +454,6 @@ class AIAssistantPanel(QWidget):
         self._pending_step = self._pending_job = self._step_job_id = None
         self._run.add_step(name, args, result)
         self._ask_next_step()
-
-    # ------------------------------------------------------------------ #
-    # Plugin discovery
-    # ------------------------------------------------------------------ #
-    def _refresh_plugins(self) -> None:
-        discovery = discover_plugins(self._plugins_dir)
-        self._plugin_registry = discovery.registry
-        self._discovery_errors = discovery.errors
-        self.plugin_errors_label.setText(
-            "Manifest warnings: " + "; ".join(discovery.errors[:4]) if discovery.errors else ""
-        )
-        plugins = self._plugin_registry.list_plugins()
-        self.plugins_table.setRowCount(len(plugins))
-        self.plugins_empty.setVisible(len(plugins) == 0)
-        self.plugin_enable_btn.setEnabled(bool(plugins))
-        for i, info in enumerate(plugins):
-            m = info.manifest
-            vals = [
-                m.plugin_id,
-                m.version,
-                ", ".join(m.supported_platforms),
-                ", ".join(m.required_permissions) or "none",
-                "Yes" if m.is_third_party else "No",
-                "Enabled" if info.enabled else "Disabled",
-            ]
-            for c, v in enumerate(vals):
-                self.plugins_table.setItem(i, c, QTableWidgetItem(v))
-
-    def _enable_selected_plugin(self) -> None:
-        row = self.plugins_table.currentRow()
-        if row < 0 or row >= self.plugins_table.rowCount():
-            return
-        plugin_id = self.plugins_table.item(row, 0).text()
-        info = self._plugin_registry.get_plugin(plugin_id)
-        if info is None:
-            return
-        approved = True
-        if self._plugin_registry.requires_user_approval(info.manifest):
-            reply = QMessageBox.question(
-                self,
-                "Approve plugin permissions",
-                f"Plugin '{plugin_id}' requests: {', '.join(info.manifest.required_permissions)}.\n\n"
-                "Approve enabling this metadata entry? SENTINEL still will not execute third-party code.",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            approved = reply == QMessageBox.Yes
-        self._plugin_registry.enable_plugin(plugin_id, user_approved=approved)
-        self._refresh_plugins()
 
     # ------------------------------------------------------------------ #
     # Background job callbacks

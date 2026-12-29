@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from sentinel.core.config import ConfigService
 from sentinel.core.database import default_db_path
 from sentinel.core.logging import get_logger, setup_logging
+from sentinel.gui.plugins_dialog import PluginsDialog
 from sentinel.gui.widgets import NoticeBanner, PageHeader
 
 log = get_logger(__name__)
@@ -112,7 +113,7 @@ class SettingsPanel(QWidget):
         detection_layout.addRow("Sensitivity:", self.sensitivity_combo)
 
         # --- Storage group ------------------------------------------- #
-        storage = QGroupBox("Local storage")
+        storage = QGroupBox("Storage and plugins")
         storage_layout = QFormLayout(storage)
         storage_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
@@ -129,6 +130,13 @@ class SettingsPanel(QWidget):
         self.effective_db_label.setObjectName("pageSubtitle")
         self.effective_db_label.setWordWrap(True)
         storage_layout.addRow("Active database:", self.effective_db_label)
+
+        plugins_btn = QPushButton("Show plugins…")
+        plugins_btn.clicked.connect(lambda: PluginsDialog(parent=self).exec())
+        plugins_row = QHBoxLayout()
+        plugins_row.addWidget(plugins_btn)
+        plugins_row.addStretch(1)
+        storage_layout.addRow("Plugins:", plugins_row)
 
         # --- Actions ------------------------------------------------- #
         btn_layout = QHBoxLayout()

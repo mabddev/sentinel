@@ -190,7 +190,7 @@ def test_threat_intel_panel_tor_matches_tab(qapp, qtbot, tmp_path):
     try:
         assert panel.import_tor_file(tmp_path / "tor.txt") == 1
         assert panel.run_local_match() == 0
-        assert panel.tor_matches_table.rowCount() == 2
+        assert panel.matches_table.rowCount() == 2
         panel.vt_indicator_edit.setText("198.51.100.5")
         panel._start_vt_lookup()
         assert "Consent required" in panel.vt_status.text()

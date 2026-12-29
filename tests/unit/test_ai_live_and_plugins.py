@@ -261,11 +261,13 @@ def test_user_plugins_dir_is_under_home():
 # ------------------------------------------------------------------ #
 def test_ai_panel_applies_in_memory_config_and_scans_plugins(qapp, tmp_path):
     from sentinel.gui.ai_panel import AIAssistantPanel
+    from sentinel.gui.plugins_dialog import PluginsDialog
 
     plugins = tmp_path / "plugins"
     plugins.mkdir()
     (plugins / "p.json").write_text(json.dumps(_manifest_dict()), encoding="utf-8")
-    panel = AIAssistantPanel(plugins_dir=plugins)
+    dialog = PluginsDialog(plugins)
+    panel = AIAssistantPanel()
     try:
         panel.base_url_edit.setText("http://localhost:11434")
         panel.model_combo.setEditText("llama3.2")
@@ -274,9 +276,9 @@ def test_ai_panel_applies_in_memory_config_and_scans_plugins(qapp, tmp_path):
         assert provider.config.base_url == "http://localhost:11434"
         assert provider.config.model == "llama3.2"
 
-        assert panel.plugins_table.rowCount() == 1
-        assert panel.plugins_table.item(0, 0).text() == "sample.plugin"
-        assert panel.plugins_table.item(0, 4).text() == "Yes"
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 0).text() == "sample.plugin"
+        assert dialog.table.item(0, 4).text() == "Yes"
     finally:
         panel.close()
         panel.deleteLater()

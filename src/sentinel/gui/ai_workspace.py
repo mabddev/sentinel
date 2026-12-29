@@ -102,7 +102,7 @@ class AIWorkspace:
         w = self._window
         panels = (
             w.log_viewer, w.network_panel, w.detections_panel, w.monitor_panel,
-            w.tool_center_panel, w.threat_intel_panel, w.hash_panel,
+            w.tool_center_panel, w.threat_intel_panel,
         )
         return [p.current_task for p in panels if p.current_task]
 

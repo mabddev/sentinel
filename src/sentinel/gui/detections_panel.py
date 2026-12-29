@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -26,16 +27,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sentinel.core.database import get_connection
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
-from sentinel.gui.rule_dialogs import CustomRuleDialog, ExceptionDialog
+from sentinel.gui.rule_dialogs import CustomRuleDialog, ExceptionDialog, FindingDialog
 from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader, make_table, severity_item
+from sentinel.models.finding import Finding
 from sentinel.modules.detection import ALL_RULES, DetectionService
 from sentinel.modules.detection.demo import write_demo_evidence
 from sentinel.modules.detection.rulebook import EXCEPTION_FIELDS, CustomRule, ExceptionEntry, ImportResult
-from sentinel.modules.detection.service import STATUSES
+from sentinel.modules.detection.service import STATUSES, save_finding
 from sentinel.modules.logs.importer import LogImporter
 from sentinel.modules.logs.preset import build_default_registry
 from sentinel.modules.network.extraction import is_private_ip, normalize_ip
@@ -118,8 +121,14 @@ class DetectionsPanel(QWidget):
         self.tabs.addTab(self._build_findings_tab(), "Findings")
         self.techniques_table = make_table(["Technique", "Name", "Findings", "Highest severity"], stretch=1)
         self.tabs.addTab(self.techniques_table, "ATT&&CK techniques")
-        self.tabs.addTab(self._build_rules_tab(), "Rules")
-        self.tabs.addTab(self._build_exceptions_tab(), "Exceptions")
+        self.techniques_table.setToolTip("Double-click a technique to see its findings.")
+        self.techniques_table.cellDoubleClicked.connect(self._show_technique)
+        self.rules_tab = QSplitter(Qt.Orientation.Vertical)
+        self.rules_tab.addWidget(self._build_rules_part())
+        self.rules_tab.addWidget(self._build_exceptions_part())
+        self.rules_tab.setStretchFactor(0, 3)
+        self.rules_tab.setStretchFactor(1, 1)
+        self.tabs.addTab(self.rules_tab, "Rules")
         root.addWidget(self.tabs, stretch=1)
 
     def _build_findings_tab(self) -> QWidget:
@@ -181,13 +190,17 @@ class DetectionsPanel(QWidget):
             button.clicked.connect(lambda _checked=False, h=handler: h())
             self.action_buttons.append(button)
             actions.addWidget(button)
+        self.add_btn = QPushButton("Add finding…")
+        self.add_btn.setToolTip("Record something you noticed yourself.")
+        self.add_btn.clicked.connect(self._add_finding)
+        actions.addWidget(self.add_btn)
         self.export_btn = QPushButton("Export CSV…")
         self.export_btn.clicked.connect(self._export_dialog)
         actions.addWidget(self.export_btn)
         layout.addLayout(actions)
         return tab
 
-    def _build_rules_tab(self) -> QWidget:
+    def _build_rules_part(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -218,10 +231,12 @@ class DetectionsPanel(QWidget):
         layout.addLayout(bar)
         return tab
 
-    def _build_exceptions_tab(self) -> QWidget:
+    def _build_exceptions_part(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(8, 8, 8, 8)
+        self.exceptions_label = QLabel("")
+        layout.addWidget(self.exceptions_label)
         self.exceptions_table = make_table(["Rule", "Ignored when the", "Is", "Reason"], stretch=3)
         self.exceptions_table.itemSelectionChanged.connect(
             lambda: self.remove_exception_btn.setEnabled(bool(self.exceptions_table.selectedItems()))
@@ -258,14 +273,14 @@ class DetectionsPanel(QWidget):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
                 self.rules_table.setItem(r, c, item)
-        self.tabs.setTabText(self.tabs.indexOf(self.rules_table.parentWidget()), f"Rules ({len(rows)})")
+        self.tabs.setTabText(self.tabs.indexOf(self.rules_tab), f"Rules ({len(rows)})")
         self._exceptions = [e for e in rules.exceptions if e.value]
         self.exceptions_table.setRowCount(len(self._exceptions))
         for r, entry in enumerate(self._exceptions):
             rule = self._rule_names.get(entry.rule_id, entry.rule_id) or "Every rule"
             for c, text in enumerate((rule, EXCEPTION_FIELDS.get(entry.field, entry.field), entry.value, entry.note)):
                 self.exceptions_table.setItem(r, c, QTableWidgetItem(text))
-        self.tabs.setTabText(self.tabs.indexOf(self.exceptions_table.parentWidget()), f"Exceptions ({len(self._exceptions)})")
+        self.exceptions_label.setText(f"Exceptions ({len(self._exceptions)}): findings that are left out on purpose")
         self._update_rule_buttons()
 
     def _rules_edited(self, notice: str) -> None:
@@ -345,7 +360,7 @@ class DetectionsPanel(QWidget):
     def refresh(self) -> None:
         """Reload findings from the database."""
         try:
-            self._rows = self._service.list_findings() if self._service.db_path.exists() else []
+            self._rows = self._service.list_findings(detections_only=False) if self._service.db_path.exists() else []
         except Exception:
             log.exception("Could not load detections")
             self._rows = []
@@ -412,6 +427,23 @@ class DetectionsPanel(QWidget):
         self.count_label.setText(f"{len(self._visible)} of {len(self._rows)} findings shown")
         self._show_detail()
 
+    def _show_technique(self, row: int, _column: int) -> None:
+        self.tabs.setCurrentIndex(0)
+        self.search.setText(self.techniques_table.item(row, 0).text())
+
+    def _add_finding(self) -> None:
+        dialog = FindingDialog(self)
+        if dialog.exec():
+            self.add_finding(dialog.finding())
+
+    def add_finding(self, finding: Finding) -> None:
+        """Store a finding that the user wrote."""
+        with get_connection(self._service.db_path) as conn:
+            save_finding(conn, finding, datetime.now(timezone.utc).isoformat())
+        self.refresh()
+        self.show_finding_id(finding.finding_id)
+        self.data_changed.emit()
+
     def current_finding(self) -> Optional[dict]:
         """Return the selected finding, if any."""
         rows = {index.row() for index in self.table.selectedIndexes()}
@@ -455,7 +487,7 @@ class DetectionsPanel(QWidget):
             f"What it may mean: {finding['interpretation'] or '-'}",
             f"ATT&CK technique:  {technique or '-'}",
             f"Severity:          {finding['severity']} (confidence: {finding['confidence']})",
-            f"Rule:              {finding['detection_rule']}",
+            f"Rule:              {finding['detection_rule'] or '-'}",
             f"Evidence:          {finding['source_file'] or '-'} {finding['record_reference'] or ''}",
             "",
             "Observed:",

@@ -63,6 +63,8 @@ COMMANDS = (
                 r"|\bpcalua(?:\.exe)?\"?\s+-a\b|\bvshadow\b[^\n]{0,40}-exec=|\bmavinject\b[^\n]{0,60}/injectrunning"
                 r"|\s/i:https?://|\bcmstp(?:\.exe)?\"?\s[^\n]{0,40}/s\b|\bwmic\b[^\n]{0,120}/format:\S*https?:"
                 r"|\bexplorer(?:\.exe)?\"?\s+/root,\"?[a-z]:\\|\s//?e:\s?(?:vbs|vbscript|jscript(?:\.encode)?|\{)", _I)),
+    ("Windows files replaced with an update tool", "high", ("T1548.002", "Bypass User Account Control"),
+     re.compile(r"\bwusa(?:\.exe)?\"?\s[^\n]{0,200}/extract:", _I)),
     ("Command run through WMI", "medium", ("T1047", "Windows Management Instrumentation"),
      re.compile(r"\bwmic\b[^\n]{0,200}\bprocess\b[^\n]{0,20}\bcall\b[^\n]{0,10}\bcreate\b", _I)),
     ("Event log cleared by command", "high", ("T1070.001", "Clear Windows Event Logs"),

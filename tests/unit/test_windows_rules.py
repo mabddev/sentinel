@@ -44,6 +44,20 @@ def _event(row: int, event_id: str, source: str, fields: dict, message: str = ""
         ("SEN-L021", "5145", "Security", {"ShareName": "\\\\*\\ADMIN$", "RelativeTargetName": "x.exe", "AccessMask": "0x2", "ip": "10.0.0.9"}),
         ("SEN-L022", "4624", "Security", {"LogonType": "10", "ip": "127.0.0.1", "user": "bob"}),
         ("SEN-L023", "1", SYSMON, {"Image": "C:\\Temp\\calc2.exe", "OriginalFileName": "PowerShell.EXE", "ParentImage": "x.exe"}),
+        ("SEN-L024", "1", SYSMON, {"Image": SYSTEM32 + "cmd.exe", "ParentImage": SYSTEM32 + "fodhelper.exe"}),
+        ("SEN-L024", "1", SYSMON, {"Image": SYSTEM32 + "whoami.exe", "ParentImage": "C:\\Temp\\x.exe", "User": "NT AUTHORITY\\SYSTEM"}),
+        ("SEN-L024", "13", SYSMON, {"TargetObject": "HKU\\S-1\\Environment\\windir", "Details": "cmd /c x"}),
+        ("SEN-L024", "17", SYSMON, {"PipeName": "\\abc\\pipe\\spoolss", "Image": "C:\\Temp\\x.exe"}),
+        ("SEN-L019", "1", SYSMON, {"Image": SYSTEM32 + "wscript.exe", "ParentImage": "C:\\Program Files\\Mozilla\\firefox.exe"}),
+        ("SEN-L017", "1", SYSMON, {"Image": SYSTEM32 + "notepad.exe", "ParentImage": SYSTEM32 + "spoolsv.exe"}),
+        ("SEN-L025", "7", SYSMON, {"Image": SYSTEM32 + "svchost.exe", "ImageLoaded": "C:\\Temp\\x.dll", "Signed": "false"}),
+        ("SEN-L025", "7", SYSMON, {"Image": SYSTEM32 + "lsass.exe", "ImageLoaded": "\\\\10.0.0.5\\s\\x.dll"}),
+        ("SEN-L026", "3", SYSMON, {"Image": SYSTEM32 + "notepad.exe", "DestinationIp": "8.8.8.8", "DestinationPort": "443"}),
+        ("SEN-L011", "4765", "Security", {"TargetUserName": "bob", "SourceUserName": "admin"}),
+        ("SEN-L024", "4781", "Security", {"OldTargetUserName": "PC1$", "NewTargetUserName": "DC1"}),
+        ("SEN-L016", "325", "Application", {"Data1": "C:\\Temp\\ntds.dit"}),
+        ("SEN-L020", "59", "Microsoft-Windows-Bits-Client/Operational", {"url": "C:\\Windows\\System32\\cmd.exe"}),
+        ("SEN-L007", "4104", "Microsoft-Windows-PowerShell/Operational", {"ScriptBlockText": "'a'+'b'+" * 14 + "'c'"}),
     ],
 )
 def test_attacks(rule_id, event_id, source, fields):
@@ -60,6 +74,13 @@ def test_attacks(rule_id, event_id, source, fields):
         ("1", SYSMON, {"Image": SYSTEM32 + "cmd.exe", "OriginalFileName": "Cmd.Exe", "ParentImage": "C:\\Windows\\explorer.exe"}),
         ("1", SYSMON, {"Image": SYSTEM32 + "regsvr32.exe", "ParentImage": SYSTEM32 + "spoolsv.exe"}),
         ("13", SYSMON, {"TargetObject": RUN_KEY, "Details": "C:\\Program Files\\X\\x.exe"}),
+        ("13", SYSMON, {"TargetObject": RUN_KEY, "Details": "C:\\Users\\a\\AppData\\Local\\Package Cache\\{1}\\setup.exe /burn.runonce"}),
+        ("7", SYSMON, {"Image": SYSTEM32 + "svchost.exe", "ImageLoaded": SYSTEM32 + "x.dll", "Signed": "true"}),
+        ("7", SYSMON, {"Image": "C:\\Program Files\\X\\x.exe", "ImageLoaded": "C:\\Temp\\x.dll", "Signed": "false"}),
+        ("3", SYSMON, {"Image": "C:\\Program Files\\X\\chrome.exe", "DestinationIp": "8.8.8.8", "DestinationPort": "443"}),
+        ("325", "Application", {"Data1": "C:\\Windows\\NTDS\\ntds.dit"}),
+        ("59", "Microsoft-Windows-Bits-Client/Operational", {"url": "https://download.windowsupdate.com/a/b.exe"}),
+        ("4104", "Microsoft-Windows-PowerShell/Operational", {"ScriptBlockText": "Get-ChildItem 'C:\\logs' | Where-Object Length -gt 5"}),
         ("10", "Application", {"TargetImage": "lsass.exe", "GrantedAccess": "0x1fffff"}),
     ],
 )
@@ -71,10 +92,11 @@ def test_severity_depends_on_what_changed():
     found = detect_in_events([
         _event(1, "7045", "System", {"ServiceName": "a", "ImagePath": "C:\\Windows\\System32\\drivers\\a.sys"}),
         _event(2, "7045", "System", {"ServiceName": "b", "ImagePath": "%COMSPEC% /c echo x"}),
+        _event(5, "7045", "System", {"ServiceName": "c", "ImagePath": '"C:\\Program Files\\Zoom\\x.exe" -path "C:\\Users\\a\\AppData\\Roaming\\Zoom"'}),
         _event(3, "4732", "Security", {"TargetUserName": "Users", "TargetSid": "S-1-5-32-545"}),
         _event(4, "4732", "Security", {"TargetUserName": "Administrators", "TargetSid": "S-1-5-32-544"}),
     ], scope="s")
-    assert [f.severity for f in found] == ["low", "high", "low", "high"]
+    assert [f.severity for f in found] == ["low", "high", "medium", "low", "high"]
 
 
 def test_pam_failures_count_once():

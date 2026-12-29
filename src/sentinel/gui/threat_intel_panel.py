@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -27,11 +28,13 @@ from PySide6.QtWidgets import (
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.session_keys import set_key
+from sentinel.gui.theme import make_mono_font
 from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table, severity_item
 from sentinel.modules.detection import DetectionService
 from sentinel.modules.intelligence import IntelligenceService, VirusTotalAdapter
 from sentinel.modules.intelligence.feeds import FeedService, FeedStatus
 from sentinel.modules.intelligence.lookup import SERVICES, LookupReport, look_up
+from sentinel.modules.intelligence.text import find_indicators
 from sentinel.modules.intelligence.virustotal import EnrichmentResult, hash_file
 from sentinel.modules.intelligence.web import WebError
 
@@ -95,22 +98,16 @@ class ThreatIntelPanel(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_lookup_tab(), "Look up")
+        self.tabs.addTab(self._build_text_tab(), "Find in text")
+        self.matches_table = self._make_table(["Matched value", "Found in", "Match type", "Source file", "Reference", "Timestamp"])
+        self.tabs.addTab(self.matches_table, "Matches in my evidence")
+
+        lists = QSplitter(Qt.Orientation.Vertical)
         self.feeds_table = make_table(["List", "What it contains", "Entries", "Updated (UTC)", "State"], stretch=1)
-        self.tabs.addTab(self.feeds_table, "Threat lists")
-
-        self.matches_table = self._make_table(["Matched value", "Match type", "Source file", "Reference", "Timestamp"])
-        self.tabs.addTab(self.matches_table, "List matches")
-
-        self.tor_matches_table = self._make_table(
-            ["Matched IP", "Match type", "Source file", "Reference", "Timestamp"]
-        )
-        self.tabs.addTab(self.tor_matches_table, "Tor matches")
-
-        self.ioc_table = self._make_table(["Type", "Value", "Confidence", "Source", "Dataset"])
-        self.tabs.addTab(self.ioc_table, "List entries")
-
-        self.tor_table = self._make_table(["IP address", "Exit relay", "Nickname", "Snapshot date", "Source"])
-        self.tabs.addTab(self.tor_table, "Tor relays")
+        self.entries_table = self._make_table(["Type", "Value", "Details", "Source", "List"])
+        lists.addWidget(self.feeds_table)
+        lists.addWidget(self.entries_table)
+        self.tabs.addTab(lists, "Threat lists")
 
         # --- Optional opt-in VirusTotal enrichment ---------------------- #
         vt_tab = QWidget()
@@ -205,6 +202,50 @@ class ThreatIntelPanel(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         return tab
+
+    def _build_text_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("Paste log lines, an e-mail, or notes to list the addresses, domains, and hashes in them:"))
+        self.text_edit = QPlainTextEdit()
+        self.text_edit.setFont(make_mono_font())
+        self.text_edit.setPlaceholderText("GET https://suspicious.example/path from 192.0.2.10, or 5d41402abc4b2a76b9719d911017c592")
+        layout.addWidget(self.text_edit, stretch=1)
+        self.text_table = make_table(["Type", "Value", "What it is"], stretch=1)
+        self.text_table.cellDoubleClicked.connect(lambda _row, _column: self._look_up_found())
+        self.text_table.itemSelectionChanged.connect(
+            lambda: self.found_lookup_btn.setEnabled(bool(self.text_table.selectedItems()))
+        )
+        layout.addWidget(self.text_table, stretch=2)
+        bar = QHBoxLayout()
+        self.text_status = QLabel("Nothing you paste leaves this computer.")
+        self.text_status.setObjectName("pageSubtitle")
+        bar.addWidget(self.text_status, stretch=1)
+        self.found_lookup_btn = QPushButton("Look up selected")
+        self.found_lookup_btn.setEnabled(False)
+        self.found_lookup_btn.clicked.connect(self._look_up_found)
+        bar.addWidget(self.found_lookup_btn)
+        self.text_btn = QPushButton("Find")
+        self.text_btn.setObjectName("primaryButton")
+        self.text_btn.clicked.connect(self.search_text)
+        bar.addWidget(self.text_btn)
+        layout.addLayout(bar)
+        return tab
+
+    def search_text(self) -> int:
+        """List what the pasted text contains."""
+        found = find_indicators(self.text_edit.toPlainText())
+        self._fill_table(self.text_table, [list(row) for row in found])
+        self.text_status.setText(f"{len(found)} found. Double-click one to look it up." if found else "No address, domain, or hash found.")
+        return len(found)
+
+    def _look_up_found(self) -> None:
+        row = self.text_table.currentRow()
+        if row >= 0:
+            self.prepare_lookup(self.text_table.item(row, 1).text())
+            self.look_up()
 
     # ------------------------------------------------------------------ #
     # Online lookup
@@ -488,26 +529,23 @@ class ThreatIntelPanel(QWidget):
             return
         try:
             self._show_feeds(FeedService(self._db_path).status())
-            matches = self._service.get_matches()
-            tor_matches = self._service.get_tor_matches()
-            iocs = self._service.get_indicators()
-            tors = self._service.get_tor_relays()
+            matches = [("Threat list", m) for m in self._service.get_matches()]
+            matches += [("Tor list", m) for m in self._service.get_tor_matches()]
+            matches.sort(key=lambda pair: pair[1]["timestamp"] or "", reverse=True)
             self._fill_table(
                 self.matches_table,
-                [[m["matched_value"], m["match_type"], m["source_file"], m["record_reference"], m["timestamp"]] for m in matches],
+                [[m["matched_value"], where, m["match_type"], m["source_file"], m["record_reference"], m["timestamp"]] for where, m in matches],
             )
-            self._fill_table(
-                self.tor_matches_table,
-                [[m["matched_value"], m["match_type"], m["source_file"], m["record_reference"], m["timestamp"]] for m in tor_matches],
-            )
-            self._fill_table(
-                self.ioc_table,
-                [[i["indicator_type"], i["value"], i["confidence"], i["source"], i["dataset"]] for i in iocs],
-            )
-            self._fill_table(
-                self.tor_table,
-                [[t["ip_address"], "Yes" if t["is_exit"] else "No", t["nickname"] or "", t["snapshot_date"], t["source"]] for t in tors],
-            )
+            entries = [
+                [i["indicator_type"], i["value"], f"Confidence: {i['confidence']}" if i["confidence"] else "", i["source"], i["dataset"]]
+                for i in self._service.get_indicators()
+            ]
+            entries += [
+                ["Tor", t["ip_address"], f"{'Exit relay' if t['is_exit'] else 'Relay'} {t['nickname'] or ''}".strip(), t["source"],
+                 f"Tor relays {t['snapshot_date'] or ''}".strip()]
+                for t in self._service.get_tor_relays()
+            ]
+            self._fill_table(self.entries_table, entries)
         except Exception:
             log.debug("Could not refresh threat intel tables", exc_info=True)
 

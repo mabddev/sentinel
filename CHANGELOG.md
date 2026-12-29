@@ -2,6 +2,24 @@
 
 All notable changes to SENTINEL are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Web app** that scans logs and captures inside the browser, and a project website.
+- `.evtx` files can be read without the compiled `evtx` package.
+- Three new rules, for programs that gain administrator or SYSTEM rights, planted libraries and drivers, and unusual connections, and many more Windows techniques in the existing ones.
+- **Add finding** on the Detections page records something you noticed yourself.
+- Double-click an ATT&CK technique to see its findings.
+
+### Changed
+- Fewer pages and tabs:
+  - Hash Intelligence is gone. **Find in text** on the Threat Intelligence page recognizes hash formats, and Hashcat runs from the Tool Center.
+  - Threat list and Tor matches share one table, and so do the lists themselves.
+  - DNS queries and web requests share one table.
+  - All findings, including your own and those saved from tools, are on the Detections page. Exceptions are below the rules.
+  - **Export report** is a button on the Investigations page.
+  - Plugins moved to Settings.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

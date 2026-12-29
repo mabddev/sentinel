@@ -38,7 +38,6 @@ from sentinel.gui.ai_workspace import AIWorkspace
 from sentinel.gui.config_builder_panel import ConfigBuilderPanel
 from sentinel.gui.dashboard import Dashboard
 from sentinel.gui.detections_panel import DetectionsPanel
-from sentinel.gui.hash_panel import HashPanel
 from sentinel.gui.investigations_panel import InvestigationsPanel
 from sentinel.gui.logs.log_viewer import LogViewer
 from sentinel.gui.monitor_panel import MonitorPanel
@@ -61,7 +60,6 @@ NAV_ITEMS = [
     ("Live Monitor", "monitor"),
     ("Log Analyzer", "logs"),
     ("Network Forensics", "network"),
-    ("Hash Intelligence", "hashes"),
     ("Threat Intelligence", "intelligence"),
     ("Configuration Builder", "config"),
     ("Tool Center", "tools"),
@@ -182,7 +180,6 @@ class MainWindow(QMainWindow):
         self.investigations_panel = InvestigationsPanel(db_path)
         self.log_viewer = LogViewer(db_path, job_manager=self.job_manager, detection=self.detection)
         self.network_panel = NetworkPanel(db_path, job_manager=self.job_manager, detection=self.detection)
-        self.hash_panel = HashPanel(job_manager=self.job_manager)
         self.threat_intel_panel = ThreatIntelPanel(db_path, job_manager=self.job_manager, detection=self.detection)
         self.monitor_panel = MonitorPanel(self.detection, job_manager=self.job_manager)
         self.config_builder_panel = ConfigBuilderPanel()
@@ -198,7 +195,6 @@ class MainWindow(QMainWindow):
         self._add_page("monitor", self.monitor_panel)
         self._add_page("logs", self.log_viewer)
         self._add_page("network", self.network_panel)
-        self._add_page("hashes", self.hash_panel)
         self._add_page("intelligence", self.threat_intel_panel)
         self._add_page("config", self.config_builder_panel)
         self._add_page("tools", self.tool_center_panel)

@@ -138,3 +138,29 @@ def test_cancelled_import_unlocks_the_page(window, qtbot, tmp_path):
     viewer._cancel_import()
     qtbot.waitUntil(lambda: not viewer.current_task, timeout=10000)
     assert viewer.import_btn.isEnabled() and viewer.evidence_table.rowCount() == 0
+
+
+def test_own_finding_and_report(qapp, tmp_path):
+    from sentinel.core.database import init_database
+    from sentinel.gui.detections_panel import DetectionsPanel
+    from sentinel.gui.investigations_panel import InvestigationsPanel
+    from sentinel.gui.rule_dialogs import FindingDialog
+    from sentinel.modules.detection import DetectionService
+
+    db = tmp_path / "s.db"
+    init_database(db)
+    detections = DetectionsPanel(DetectionService(db))
+    dialog = FindingDialog()
+    assert dialog.problem()
+    dialog.title_edit.setText("USB stick found")
+    dialog.address_edit.setText("10.0.0.5")
+    detections.add_finding(dialog.finding())
+    assert detections.current_finding()["title"] == "USB stick found"
+    investigations = InvestigationsPanel(db)
+    for kind in ("json", "html"):
+        path = investigations.export_report(tmp_path / f"my.{kind}", kind)
+        assert path.name == f"my.{kind}" and "USB stick found" in path.read_text(encoding="utf-8")
+    for widget in (dialog, detections, investigations):
+        widget.close()
+        widget.deleteLater()
+    qapp.processEvents()

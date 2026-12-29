@@ -13,7 +13,7 @@ from sentinel.modules.logs.parsers import parse_timestamp
 try:
     from evtx import PyEvtxParser
 except ImportError:  # no ready-made build for this system
-    PyEvtxParser = None
+    from sentinel.modules.logs.parsers.evtx_reader import PyEvtxParser
 
 _NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
 
@@ -92,9 +92,6 @@ class EvtxParser(BaseParser):
         return 1.0 if peek[:7] == b"ElfFile" else 0.0
 
     def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
-        if PyEvtxParser is None:
-            result.note("Reading .evtx files needs Python 3.10 or newer and the 'evtx' package (pip install evtx).")
-            return
         try:
             records = iter(PyEvtxParser(str(file_path)).records())
         except (OSError, RuntimeError) as exc:
@@ -103,6 +100,9 @@ class EvtxParser(BaseParser):
         while not (cancel and cancel()):
             try:
                 record = next(records)
+                if "error" in record:
+                    result.note(f"Damaged record skipped: {record['error']}")
+                    continue
                 event = element_to_event(ET.fromstring(record["data"]), file_path, self)
             except StopIteration:
                 return

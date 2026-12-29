@@ -34,6 +34,7 @@ class HashcatAdapter(BaseAdapter):
         AdapterField("hash_file", "Hash file", "file", required=True),
         AdapterField("wordlist", "Wordlist", "file", required=True),
         AdapterField("hash_type", "Hash type (mode)", "integer", default="0", minimum=0, maximum=99999),
+        AdapterField("attack_mode", "Attack mode", "integer", default="0", minimum=0, maximum=9),
     )
 
     def validate_config(self, config: dict) -> list[str]:

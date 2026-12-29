@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser itself stops this page from contacting any other site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>SENTINEL web app</title>
+<meta name="description" content="Open a log or network capture and see the attacks in it. Files stay on your computer.">
+<link rel="icon" href="../images/logo.png">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="../" title="About SENTINEL"><img src="../images/logo.png" alt="" width="30" height="30">SENTINEL</a>
+  <p id="status" role="status"></p>
+  <div class="actions">
+    <select id="report" aria-label="Save a report" hidden>
+      <option value="">Save report…</option>
+      <option value="html">Web page (HTML)</option>
+      <option value="csv">Spreadsheet (CSV)</option>
+      <option value="json">Data (JSON)</option>
+    </select>
+    <button class="button" id="more-rules" hidden title="Finds more attacks in Windows and Linux logs. Scanning takes longer.">Add Sigma rules</button>
+    <button class="button main" id="open">Open files</button>
+    <input type="file" id="files" multiple hidden>
+  </div>
+</header>
+<noscript><p class="message">This app needs JavaScript.</p></noscript>
+<p class="message" id="message" role="alert" hidden></p>
+
+<main id="start">
+  <h1>Drop logs or captures here</h1>
+  <p>Windows event logs (.evtx), syslog, web server logs, JSON, CSV, and network captures (.pcap, .pcapng). Files can be compressed as .gz.</p>
+  <p class="actions"><button class="button main" id="open-too">Open files</button> <button class="button" id="demo">Try the demo</button></p>
+  <p class="soft">Files are read by this page and are not uploaded. Everything is forgotten when you close the tab.</p>
+</main>
+
+<main id="work" hidden>
+  <nav role="tablist" aria-label="Views">
+    <button role="tab" data-view="findings">Findings</button>
+    <button role="tab" data-view="story">Attack story</button>
+    <button role="tab" data-view="events">Events</button>
+    <button role="tab" data-view="network">Network</button>
+    <button role="tab" data-view="text">Find in text</button>
+    <button role="tab" data-view="sources">Files</button>
+  </nav>
+
+  <section id="findings" role="tabpanel">
+    <div class="bar">
+      <input type="search" id="filter" placeholder="Filter by address, title, technique, or file" aria-label="Filter findings">
+      <select id="severity" aria-label="Severity">
+        <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option>
+        <option value="medium">Medium</option><option value="low">Low</option>
+      </select>
+      <select id="shown" aria-label="Status"><option value="open">Open</option><option value="">All</option><option value="dismissed">Dismissed</option></select>
+      <span class="soft" id="count"></span>
+    </div>
+    <div class="split"><div class="table" id="findings-table"></div><article id="detail"></article></div>
+  </section>
+
+  <section id="story" role="tabpanel" hidden>
+    <div class="bar"><label>Attack <select id="which-story"></select></label></div>
+    <p id="summary"></p>
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <section id="events" role="tabpanel" hidden>
+    <div class="bar">
+      <select id="which-log" aria-label="Log file"></select>
+      <input type="search" id="event-filter" placeholder="Search all events of this file" aria-label="Search events">
+      <button class="button" id="back">Previous</button><button class="button" id="next">Next</button>
+      <span class="soft" id="event-count"></span>
+    </div>
+    <div class="table" id="events-table"></div>
+  </section>
+
+  <section id="network" role="tabpanel" hidden>
+    <div class="bar">
+      <select id="which-capture" aria-label="Capture"></select>
+      <select id="which-part" aria-label="Show"><option value="talks">Conversations</option><option value="names">DNS and web requests</option></select>
+    </div>
+    <div class="table" id="network-table"></div>
+  </section>
+
+  <section id="text" role="tabpanel" hidden>
+    <p>Paste log lines, an e-mail, or notes to list the addresses, domains, and hashes in them.</p>
+    <textarea id="pasted" rows="7" aria-label="Text to search"></textarea>
+    <p><button class="button main" id="find">Find</button></p>
+    <div class="table" id="text-table"></div>
+  </section>
+
+  <section id="sources" role="tabpanel" hidden><div class="table" id="files-table"></div></section>
+</main>
+</body>
+</html>
