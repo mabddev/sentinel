@@ -16,7 +16,7 @@ This document tracks factual progress against every milestone in
 |---|---|---|---|
 | **1 — Foundation** | Done | Done | Complete |
 | **2 — Evidence & Log Foundation** | Done (EVTX optional) | Done | Complete (optional `python-evtx` needed for binary `.evtx`) |
-| **3 — Network & Intelligence** | Partial (no VirusTotal, no dedicated intel service module) | Done (offline) | Mostly complete |
+| **3 — Network & Intelligence** | Done (dedicated `intelligence` service, persisted `tor_matches`, opt-in VirusTotal enrichment; full IPv6/deeper PCAPNG remains) | Done (offline + opt-in enrichment) | Complete |
 | **4 — Tool Adapters & Hash Auditing** | Done (15 adapters) | Done (dynamic forms) | Complete |
 | **5 — Configuration Builder** | Done | Done | Complete |
 | **6 — Correlation & Reports** | Done (PDF falls back to HTML without ReportLab/wkhtmltopdf) | Done | Mostly complete |
@@ -36,12 +36,8 @@ This document tracks factual progress against every milestone in
 - **Left:** Full binary EVTX parsing verification with `python-evtx` installed; Windows Event Log live export guidance; automated cross-platform fixture tests running inside CI on Windows & macOS; pagination controls beyond the 5,000-row query cap for very large investigations.
 
 ### Milestone 3 — Network and Intelligence
-- **Done:** Streaming stdlib `PcapParser` (classic PCAP + basic PCAPNG, no Scapy required), IP/domain extraction & validation (`extract_ips`, `extract_domains`, `normalize_ip`), SQLite schema for captures/conversations/DNS/Tor snapshots/IOC datasets/matches; **Network Forensics UI** with async capture parsing, Conversations/DNS/Packets/Saved Captures tabs, and indicator extractor; **Threat Intelligence UI** importing local Tor relay lists & IOC CSV/text and running offline matching against stored events/conversations/DNS.
-- **Left:**
-  - Dedicated backend service module (`src/sentinel/modules/intelligence/`) to decouple Tor/IOC matching logic from `ThreatIntelPanel` (currently implemented inside the GUI panel).
-  - Persist Tor relay matches into a dedicated table (currently counted in the status banner because `ioc_matches.indicator_id` has an FK to `ioc_indicators`).
-  - Full IPv6 & deeper PCAPNG block parsing (optional Scapy integration path).
-  - Optional **VirusTotal** enrichment adapter with explicit consent, API-key env var, caching, and rate limiting.
+- **Done:** Streaming stdlib `PcapParser` (classic PCAP + basic PCAPNG, no Scapy required), IP/domain extraction & validation (`extract_ips`, `extract_domains`, `normalize_ip`), SQLite schema **v4** for captures/conversations/DNS/Tor snapshots/IOC datasets/matches plus `tor_matches` and `vt_cache`; **Network Forensics UI** with async capture parsing, Conversations/DNS/Packets/Saved Captures tabs, and indicator extractor; dedicated `src/sentinel/modules/intelligence/` service (`IntelligenceService`, `VirusTotalAdapter`) decoupling imports/matching from the GUI; **Threat Intelligence UI** with Tor Matches tab and offline matching against stored events/conversations/DNS; optional opt-in VirusTotal enrichment with explicit consent, `SENTINEL_VT_KEY` env var, single-indicator transmission, local SQLite caching, rate limiting, and background execution off the GUI thread.
+- **Left:** Full IPv6 & deeper PCAPNG block parsing (optional Scapy integration path).
 
 ### Milestone 4 — Tool Adapters and Hash Auditing
 - **Done:** `BaseAdapter` contract (no shell interpolation, continuous pipe draining, stdout/stderr separation, timeout, cancellation, optional safe `cwd`), executable detection & per-tool version flags, `AdapterRegistry`; **15 adapters** (`HashcatAdapter`, `NmapAdapter`, `TSharkAdapter`, `JohnAdapter`, `YaraAdapter`, `ZeekAdapter`, `ClamscanAdapter`, `ExifToolAdapter`, `StringsAdapter`, `TcpdumpAdapter`, `JournalctlAdapter`, `BinwalkAdapter`, `OpenSSLAdapter`, `FileTypeAdapter`, `HashsumAdapter`); declarative `AdapterField` forms; probabilistic `identify_hash` / `identify_hashes` with ambiguity reporting; `HashAuditWorkflow` with explicit authorization & default redaction; **Tool Center UI** with dynamic validated forms, authorization confirmation, exact command preview, and async Run/Cancel; **Hash Intelligence UI**. Mock-executable integration tests cover `run()`, parsing, redaction, cancellation, and option-injection rejection.

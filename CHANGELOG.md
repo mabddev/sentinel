@@ -5,6 +5,8 @@ All notable changes to SENTINEL are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Dedicated offline `IntelligenceService` (`src/sentinel/modules/intelligence/`) decoupling Tor/IOC imports and matching from the GUI; SQLite schema v4 persists Tor relay sightings in `tor_matches` with relay/snapshot references.
+- Optional, strictly opt-in `VirusTotalAdapter` with explicit consent, `SENTINEL_VT_KEY` env var, single-indicator transmission, local SQLite cache (`vt_cache`), rate limiting, and background off-GUI-thread lookup.
 - Live optional AI completions for OpenAI-compatible and local Ollama providers (off-GUI-thread via `JobManager`), with consent enforcement, sensitive-data redaction, in-memory endpoint/model/env-var configuration, and local-only loopback guard.
 - Safe plugin manifest discovery from the user plugins directory with schema/platform/compatibility validation and permission approval gating (metadata-only; no third-party code execution).
 - Expanded CLI tool ecosystem from 3 to **15 adapters**: added `john`, `yara`, `zeek`, `clamscan`, `exiftool`, `strings`, `tcpdump` (offline read-only), `journalctl` (read-only), `binwalk` (signature-only), `openssl x509`, `file`, and `sha256sum`/`sha1sum`/`md5sum`.

@@ -152,7 +152,7 @@ class MainWindow(QMainWindow):
         self.log_viewer = LogViewer(db_path, job_manager=self.job_manager)
         self.network_panel = NetworkPanel(db_path, job_manager=self.job_manager)
         self.hash_panel = HashPanel(job_manager=self.job_manager)
-        self.threat_intel_panel = ThreatIntelPanel(db_path)
+        self.threat_intel_panel = ThreatIntelPanel(db_path, job_manager=self.job_manager)
         self.config_builder_panel = ConfigBuilderPanel()
         self.tool_center_panel = ToolCenterPanel(job_manager=self.job_manager)
         self.ai_panel = AIAssistantPanel(job_manager=self.job_manager)

@@ -1,21 +1,24 @@
 """Threat Intelligence & local Tor relay matching panel for SENTINEL.
 
-Operates strictly against local SQLite tables (``tor_snapshots``,
-``tor_relays``, ``ioc_datasets``, ``ioc_indicators``, ``ioc_matches``).
-No external lookups are performed; optional VirusTotal enrichment is not yet
-implemented and is clearly noted in the UI.
+Delegates all import, matching, and optional VirusTotal enrichment to
+:mod:`sentinel.modules.intelligence`.  Local matching is strictly offline;
+VirusTotal enrichment is manual, consent-gated, cached, and rate-limited.
 """
 
 from __future__ import annotations
 
-import csv
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
+    QHBoxLayout,
     QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -24,10 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sentinel.core.database import get_connection
+from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.gui.widgets import NoticeBanner, PageHeader
-from sentinel.modules.network.extraction import normalize_ip
+from sentinel.modules.intelligence import IntelligenceService, VirusTotalAdapter
 
 log = get_logger(__name__)
 
@@ -37,9 +40,15 @@ class ThreatIntelPanel(QWidget):
 
     data_changed = Signal()
 
-    def __init__(self, db_path: Path, parent=None):
+    def __init__(self, db_path: Path, job_manager: Optional[JobManager] = None, parent=None):
         super().__init__(parent)
         self._db_path = Path(db_path)
+        self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
+        self._service = IntelligenceService(self._db_path)
+        self._vt = VirusTotalAdapter(self._db_path)
+        self._vt_job_id: Optional[str] = None
+        self._job_manager.job_completed.connect(self._on_vt_completed)
+        self._job_manager.job_failed.connect(self._on_vt_failed)
         self._setup_ui()
         self.refresh()
 
@@ -66,8 +75,8 @@ class ThreatIntelPanel(QWidget):
         root.addWidget(header)
 
         self.banner = NoticeBanner(
-            "Offline-only matching is active. Optional online enrichment (e.g. VirusTotal) "
-            "is not yet implemented and no indicators leave this machine.",
+            "Offline matching is active. VirusTotal enrichment is optional and manual: "
+            "no indicator leaves this machine unless you explicitly consent below.",
             kind="info",
         )
         root.addWidget(self.banner)
@@ -75,13 +84,48 @@ class ThreatIntelPanel(QWidget):
         self.tabs = QTabWidget()
 
         self.matches_table = self._make_table(["Matched value", "Match type", "Source file", "Reference", "Timestamp"])
-        self.tabs.addTab(self.matches_table, "Matches")
+        self.tabs.addTab(self.matches_table, "IOC Matches")
+
+        self.tor_matches_table = self._make_table(
+            ["Matched IP", "Match type", "Source file", "Reference", "Timestamp"]
+        )
+        self.tabs.addTab(self.tor_matches_table, "Tor Matches")
 
         self.ioc_table = self._make_table(["Type", "Value", "Confidence", "Source", "Dataset"])
         self.tabs.addTab(self.ioc_table, "IOC indicators")
 
         self.tor_table = self._make_table(["IP address", "Exit relay", "Nickname", "Snapshot date", "Source"])
         self.tabs.addTab(self.tor_table, "Tor relays")
+
+        # --- Optional opt-in VirusTotal enrichment ---------------------- #
+        vt_tab = QWidget()
+        vt_layout = QVBoxLayout(vt_tab)
+        vt_layout.setContentsMargins(10, 10, 10, 10)
+        vt_layout.setSpacing(8)
+        vt_layout.addWidget(
+            NoticeBanner(
+                "Sending an indicator to VirusTotal discloses that single IOC to a third party. "
+                "Requires SENTINEL_VT_KEY in your environment and explicit consent; responses are cached locally.",
+                kind="warn",
+            )
+        )
+        vt_form = QHBoxLayout()
+        self.vt_indicator_edit = QLineEdit()
+        self.vt_indicator_edit.setPlaceholderText("Single IP, domain, or file hash to look up")
+        self.vt_consent_cb = QCheckBox("I consent to send this indicator to VirusTotal")
+        self.vt_lookup_btn = QPushButton("Look up (consent required)")
+        self.vt_lookup_btn.clicked.connect(self._start_vt_lookup)
+        vt_form.addWidget(self.vt_indicator_edit, stretch=2)
+        vt_form.addWidget(self.vt_consent_cb, stretch=2)
+        vt_form.addWidget(self.vt_lookup_btn)
+        vt_layout.addLayout(vt_form)
+
+        self.vt_status = QLabel("No external lookup requested.")
+        self.vt_status.setObjectName("pageSubtitle")
+        vt_layout.addWidget(self.vt_status)
+        self.vt_table = self._make_table(["Result", "Malicious", "Suspicious", "Harmless", "Undetected", "Cached"])
+        vt_layout.addWidget(self.vt_table, stretch=1)
+        self.tabs.addTab(vt_tab, "VirusTotal (opt-in)")
 
         root.addWidget(self.tabs, stretch=1)
 
@@ -98,257 +142,112 @@ class ThreatIntelPanel(QWidget):
 
     def set_db_path(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
+        self._service = IntelligenceService(self._db_path)
+        self._vt = VirusTotalAdapter(self._db_path)
         self.refresh()
 
     def _import_tor_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Import Tor relay IP list", "", "Text/CSV (*.txt *.csv);;All files (*)"
         )
-        if not path:
-            return
-        self.import_tor_file(Path(path))
+        if path:
+            self.import_tor_file(Path(path))
 
     def import_tor_file(self, file_path: Path) -> int:
-        """Import one IP per line (or CSV first column) into ``tor_relays``."""
-        ips: list[str] = []
-        for raw_line in file_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            token = line.split(",")[0].strip()
-            ip = normalize_ip(token)
-            if ip:
-                ips.append(ip)
-
-        now = datetime.now(timezone.utc).isoformat()
-        with get_connection(self._db_path) as conn:
-            conn.execute("BEGIN")
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO tor_snapshots (snapshot_date, source, import_time, record_count, status)
-                    VALUES (?, ?, ?, ?, 'imported')
-                    """,
-                    (now[:10], str(file_path.name), now, len(ips)),
-                )
-                snap_id = cur.lastrowid
-                for ip in ips:
-                    conn.execute(
-                        "INSERT INTO tor_relays (snapshot_id, ip_address, is_exit) VALUES (?, ?, 1)",
-                        (snap_id, ip),
-                    )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-
-        self.banner.set_notice(f"Imported {len(ips)} Tor exit relay IPs from {file_path.name}.", kind="ok")
+        count = self._service.import_tor_file(file_path)
+        self.banner.set_notice(f"Imported {count} Tor exit relay IPs from {file_path.name}.", kind="ok")
         self.refresh()
         self.data_changed.emit()
-        return len(ips)
+        return count
 
     def _import_ioc_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Import local IOC list (CSV or plain text)", "", "CSV/Text (*.csv *.txt);;All files (*)"
         )
-        if not path:
-            return
-        self.import_ioc_file(Path(path))
+        if path:
+            self.import_ioc_file(Path(path))
 
     def import_ioc_file(self, file_path: Path) -> int:
-        """Import CSV (``type,value,confidence,source``) or plain indicator lines."""
-        rows: list[tuple[str, str, str, str]] = []
-        text = file_path.read_text(encoding="utf-8", errors="replace")
-        if file_path.suffix.lower() == ".csv":
-            reader = csv.DictReader(text.splitlines())
-            if reader.fieldnames and "value" in [f.lower() for f in reader.fieldnames]:
-                for rec in reader:
-                    norm = {k.lower().strip(): (v or "").strip() for k, v in rec.items() if k}
-                    val = norm.get("value", "")
-                    if not val:
-                        continue
-                    itype = norm.get("type") or norm.get("indicator_type") or self._guess_type(val)
-                    rows.append((itype, val.lower(), norm.get("confidence", "medium"), norm.get("source", file_path.name)))
-            else:
-                for line in csv.reader(text.splitlines()):
-                    if not line or not line[0].strip():
-                        continue
-                    if len(line) >= 2:
-                        rows.append((line[0].strip().lower(), line[1].strip().lower(), line[2].strip() if len(line) > 2 else "medium", file_path.name))
-                    else:
-                        val = line[0].strip()
-                        rows.append((self._guess_type(val), val.lower(), "medium", file_path.name))
-        else:
-            for raw in text.splitlines():
-                val = raw.strip()
-                if not val or val.startswith("#"):
-                    continue
-                rows.append((self._guess_type(val), val.lower(), "medium", file_path.name))
-
-        now = datetime.now(timezone.utc).isoformat()
-        with get_connection(self._db_path) as conn:
-            conn.execute("BEGIN")
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO ioc_datasets (name, source, import_time, indicator_count, status)
-                    VALUES (?, ?, ?, ?, 'imported')
-                    """,
-                    (file_path.stem, file_path.name, now, len(rows)),
-                )
-                ds_id = cur.lastrowid
-                for itype, val, conf, src in rows:
-                    conn.execute(
-                        """
-                        INSERT INTO ioc_indicators (dataset_id, indicator_type, value, confidence, source)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (ds_id, itype, val, conf, src),
-                    )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-
-        self.banner.set_notice(f"Imported {len(rows)} IOC indicators from {file_path.name}.", kind="ok")
+        count = self._service.import_ioc_file(file_path)
+        self.banner.set_notice(f"Imported {count} IOC indicators from {file_path.name}.", kind="ok")
         self.refresh()
         self.data_changed.emit()
-        return len(rows)
-
-    @staticmethod
-    def _guess_type(value: str) -> str:
-        if normalize_ip(value):
-            return "ip"
-        if value.startswith(("http://", "https://")):
-            return "url"
-        if len(value) in (32, 40, 64, 128) and all(c in "0123456789abcdefABCDEF" for c in value):
-            return "hash"
-        return "domain"
+        return count
 
     def run_local_match(self) -> int:
-        """Match stored events, conversations, and DNS queries against local IOCs."""
+        """Run offline IOC and Tor relay matching; returns IOC match count."""
         if not self._db_path.exists():
             self.banner.set_notice("Database not initialized yet.", kind="warn")
             return 0
-        new_matches = 0
-        with get_connection(self._db_path) as conn:
-            indicators = conn.execute("SELECT id, indicator_type, value FROM ioc_indicators").fetchall()
-            ip_map = {r["value"].lower(): r["id"] for r in indicators if r["indicator_type"] == "ip"}
-            dom_map = {r["value"].lower(): r["id"] for r in indicators if r["indicator_type"] == "domain"}
-
-            conn.execute("BEGIN")
-            try:
-                conn.execute("DELETE FROM ioc_matches")
-                if ip_map:
-                    events = conn.execute(
-                        "SELECT id, timestamp, source_ip, destination_ip, source FROM events"
-                    ).fetchall()
-                    for ev in events:
-                        for field_ip in (ev["source_ip"], ev["destination_ip"]):
-                            if field_ip and field_ip.lower() in ip_map:
-                                conn.execute(
-                                    """
-                                    INSERT INTO ioc_matches
-                                        (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
-                                    VALUES (?, ?, 'event', ?, ?, ?)
-                                    """,
-                                    (ip_map[field_ip.lower()], field_ip, ev["source"] or "", f"event:{ev['id']}", ev["timestamp"]),
-                                )
-                                new_matches += 1
-
-                    convs = conn.execute(
-                        "SELECT id, src_ip, dst_ip, first_seen FROM conversations"
-                    ).fetchall()
-                    for cv in convs:
-                        for field_ip in (cv["src_ip"], cv["dst_ip"]):
-                            if field_ip and field_ip.lower() in ip_map:
-                                conn.execute(
-                                    """
-                                    INSERT INTO ioc_matches
-                                        (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
-                                    VALUES (?, ?, 'conversation', 'pcap', ?, ?)
-                                    """,
-                                    (ip_map[field_ip.lower()], field_ip, f"conversation:{cv['id']}", cv["first_seen"]),
-                                )
-                                new_matches += 1
-
-                if dom_map:
-                    dns_rows = conn.execute(
-                        "SELECT id, query_name, timestamp FROM dns_queries"
-                    ).fetchall()
-                    for dq in dns_rows:
-                        qname = (dq["query_name"] or "").lower()
-                        if qname in dom_map:
-                            conn.execute(
-                                """
-                                INSERT INTO ioc_matches
-                                    (indicator_id, matched_value, match_type, source_file, record_reference, timestamp)
-                                VALUES (?, ?, 'dns', 'pcap', ?, ?)
-                                """,
-                                (dom_map[qname], dq["query_name"], f"dns:{dq['id']}", dq["timestamp"]),
-                            )
-                            new_matches += 1
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-
-            tor_hits = 0
-            tor_ips = {
-                r["ip_address"].lower()
-                for r in conn.execute("SELECT ip_address FROM tor_relays").fetchall()
-                if r["ip_address"]
-            }
-            if tor_ips:
-                ev_ips = conn.execute("SELECT source_ip, destination_ip FROM events").fetchall()
-                for ev in ev_ips:
-                    if (ev["source_ip"] and ev["source_ip"].lower() in tor_ips) or (
-                        ev["destination_ip"] and ev["destination_ip"].lower() in tor_ips
-                    ):
-                        tor_hits += 1
-                cv_ips = conn.execute("SELECT src_ip, dst_ip FROM conversations").fetchall()
-                for cv in cv_ips:
-                    if (cv["src_ip"] and cv["src_ip"].lower() in tor_ips) or (
-                        cv["dst_ip"] and cv["dst_ip"].lower() in tor_ips
-                    ):
-                        tor_hits += 1
-
+        summary = self._service.run_local_match()
         self.banner.set_notice(
-            f"Local match complete: {new_matches} IOC match(es) stored, {tor_hits} Tor relay sighting(s) checked.",
-            kind="ok" if (new_matches == 0 and tor_hits == 0) else "warn",
+            f"Local match complete: {summary.ioc_matches} IOC match(es) and "
+            f"{summary.tor_matches} Tor relay sighting(s) stored.",
+            kind="ok" if (summary.ioc_matches == 0 and summary.tor_matches == 0) else "warn",
         )
         self.refresh()
         self.data_changed.emit()
-        return new_matches
+        return summary.ioc_matches
+
+    def _start_vt_lookup(self) -> None:
+        indicator = self.vt_indicator_edit.text().strip()
+        if not indicator:
+            self.vt_status.setText("Enter a single IP, domain, or file hash first.")
+            return
+        if not self.vt_consent_cb.isChecked():
+            self.vt_status.setText("Consent required: no indicator was sent.")
+            return
+        if not self._vt.is_available():
+            self.vt_status.setText(f"Set {self._vt.api_key_env} in your environment before requesting enrichment.")
+            return
+        self.vt_lookup_btn.setEnabled(False)
+        self.vt_status.setText("Requesting VirusTotal enrichment in background…")
+        self._vt_job_id = self._job_manager.submit(self._vt.lookup, indicator, consent=True)
+
+    def _on_vt_completed(self, job_id: str, result) -> None:
+        if job_id != self._vt_job_id:
+            return
+        self._vt_job_id = None
+        self.vt_lookup_btn.setEnabled(True)
+        if result.error:
+            self.vt_status.setText(f"Lookup failed: {result.error}")
+            return
+        d = result.data
+        self.vt_status.setText(f"{result.status.capitalize()} result for {result.indicator}")
+        self._fill_table(
+            self.vt_table,
+            [[
+                result.indicator,
+                str(d.get("malicious", "")),
+                str(d.get("suspicious", "")),
+                str(d.get("harmless", "")),
+                str(d.get("undetected", "")),
+                "Yes" if result.cached else "No",
+            ]],
+        )
+
+    def _on_vt_failed(self, job_id: str, error: str) -> None:
+        if job_id != self._vt_job_id:
+            return
+        self._vt_job_id = None
+        self.vt_lookup_btn.setEnabled(True)
+        self.vt_status.setText(f"Lookup failed: {error}")
 
     def refresh(self) -> None:
         if not self._db_path.exists():
             return
         try:
-            with get_connection(self._db_path) as conn:
-                matches = conn.execute(
-                    "SELECT matched_value, match_type, source_file, record_reference, timestamp FROM ioc_matches ORDER BY id DESC LIMIT 2000"
-                ).fetchall()
-                iocs = conn.execute(
-                    """
-                    SELECT i.indicator_type, i.value, i.confidence, i.source, d.name AS dataset
-                    FROM ioc_indicators i
-                    LEFT JOIN ioc_datasets d ON d.id = i.dataset_id
-                    ORDER BY i.id DESC LIMIT 2000
-                    """
-                ).fetchall()
-                tors = conn.execute(
-                    """
-                    SELECT r.ip_address, r.is_exit, r.nickname, s.snapshot_date, s.source
-                    FROM tor_relays r
-                    LEFT JOIN tor_snapshots s ON s.id = r.snapshot_id
-                    ORDER BY r.id DESC LIMIT 2000
-                    """
-                ).fetchall()
-
+            matches = self._service.get_matches()
+            tor_matches = self._service.get_tor_matches()
+            iocs = self._service.get_indicators()
+            tors = self._service.get_tor_relays()
             self._fill_table(
                 self.matches_table,
                 [[m["matched_value"], m["match_type"], m["source_file"], m["record_reference"], m["timestamp"]] for m in matches],
+            )
+            self._fill_table(
+                self.tor_matches_table,
+                [[m["matched_value"], m["match_type"], m["source_file"], m["record_reference"], m["timestamp"]] for m in tor_matches],
             )
             self._fill_table(
                 self.ioc_table,

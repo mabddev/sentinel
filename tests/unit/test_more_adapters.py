@@ -142,6 +142,7 @@ def test_zeek_parses_notice_and_conn_logs(monkeypatch, tmp_path):
         monkeypatch,
         tmp_path,
         "zeek",
+        'if [ "$1" = "-v" ]; then echo "zeek 6.0"; exit 0; fi\n'
         'printf "#fields\\tnote\\tmsg\\tsrc\\tdst\\nScan::Port_Scan\\tport scan\\t192.0.2.1\\t198.51.100.2\\n" > notice.log\n'
         'printf "#fields\\tid.orig_h\\tid.resp_h\\tid.resp_p\\tproto\\tservice\\n192.0.2.1\\t198.51.100.2\\t443\\ttcp\\tssl\\n" > conn.log\n',
     )

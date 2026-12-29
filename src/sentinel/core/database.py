@@ -21,7 +21,7 @@ log = get_logger(__name__)
 
 # The current schema version.  Increment this whenever the schema changes and
 # add a corresponding migration function below.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Migration functions keyed by the version they bring the database *to*.
 MigrationFn = Callable[[sqlite3.Connection], None]
@@ -324,6 +324,40 @@ def _migration_network_and_intelligence(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "UPDATE schema_version SET version = 3 WHERE version = 2"
+    )
+
+
+@register_migration(4)
+def _migration_tor_matches_and_enrichment_cache(conn: sqlite3.Connection) -> None:
+    """Persist Tor relay sightings and cache optional VirusTotal enrichment."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tor_matches (
+            id INTEGER PRIMARY KEY,
+            relay_id INTEGER REFERENCES tor_relays(id),
+            snapshot_id INTEGER REFERENCES tor_snapshots(id),
+            matched_value TEXT NOT NULL,
+            match_type TEXT NOT NULL,  -- event | conversation | dns
+            source_file TEXT,
+            record_reference TEXT,
+            timestamp TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tor_matches_value ON tor_matches(matched_value)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tor_matches_snapshot ON tor_matches(snapshot_id)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vt_cache (
+            indicator TEXT PRIMARY KEY,
+            response_json TEXT NOT NULL,
+            cached_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "UPDATE schema_version SET version = 4 WHERE version = 3"
     )
 
 
