@@ -14,6 +14,8 @@ from pathlib import Path
 
 from sentinel import __version__
 
+APP_NAME, ORGANIZATION = "SENTINEL", "SENTINEL Project"
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -39,17 +41,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _check_computer(report: str, clean: bool, online: bool) -> int:
     """Check this computer without a window, for servers.  Returns 1 if something serious was found."""
+    from PySide6.QtCore import QCoreApplication
+
+    from sentinel.core.config import ConfigService
     from sentinel.core.database import default_db_path, get_connection, init_database
     from sentinel.modules.detection import DetectionService
     from sentinel.modules.host.check import check_computer, remember_clean
 
-    db_path = default_db_path()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # a name in another alphabet must not stop the check
+    QCoreApplication.setApplicationName(APP_NAME)  # with these names, the window's settings and database are used
+    QCoreApplication.setOrganizationName(ORGANIZATION)
+    settings = ConfigService().load()
+    db_path = Path(settings.database_path) if settings.database_path else default_db_path()
     init_database(db_path)
     print("Checking this computer. Nothing is changed.", flush=True)
-    result = check_computer(DetectionService(db_path), db_path.parent / "checks", online=online)
+    result = check_computer(
+        DetectionService(db_path, sensitivity=settings.detection_sensitivity), db_path.parent / "checks", online=online and settings.look_up_hashes
+    )
     order = ("critical", "high", "medium", "low", "info")
     for finding in sorted(result.findings, key=lambda f: order.index(f["severity"])):
-        if finding["severity"] in order[:3]:
+        if finding["severity"] in order[:3] and finding["status"] != "dismissed":
             print(f"{finding['severity'].upper():9}{finding['title']}  ({Path(finding['source_file']).name})")
     print(result.summary())
     for note in result.notes:
@@ -141,9 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Qt application first — QStandardPaths needs the application name
     #    set before it can return consistent app-specific data directories.
     app = QApplication([sys.argv[0], *qt_args])
-    app.setApplicationName("SENTINEL")
+    app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
-    app.setOrganizationName("SENTINEL Project")
+    app.setOrganizationName(ORGANIZATION)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "gui" / "assets" / "sentinel.ico")))
 
     # 2. Structured logging (console + rotating file).

@@ -7,6 +7,7 @@ widgets styled by :mod:`sentinel.gui.theme`.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Optional
 
@@ -32,7 +33,8 @@ from PySide6.QtWidgets import (
 
 from sentinel import __version__
 from sentinel.core.config import AppSettings
-from sentinel.core.database import default_db_path
+from sentinel.core.database import default_db_path, init_database
+from sentinel.core.errors import explain_error
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.gui.ai_panel import AIAssistantPanel
@@ -428,6 +430,7 @@ class MainWindow(QMainWindow):
             self.investigations_panel.export_btn.showMenu()
 
     def closeEvent(self, event) -> None:
+        self.job_manager.cancel_all()
         if self._config:
             self._state.save()
             self._ui["window"], self._ui["page"] = pack(self.saveGeometry()), self.last_page
@@ -490,6 +493,8 @@ class MainWindow(QMainWindow):
         if job == self._check_job:
             self._check_job = None
             self.dashboard.show_check(text)
+            self._on_evidence_changed()
+            self.detections_panel.refresh()
 
     def _remember_clean(self) -> None:
         check = self._last_check
@@ -562,6 +567,12 @@ class MainWindow(QMainWindow):
     def _on_settings_changed(self) -> None:
         apply_theme(self._config.settings.theme)
         db_path = self._effective_db_path()
+        try:
+            init_database(db_path)  # creates a new one, or adds what an older version did not have
+        except (sqlite3.Error, OSError) as exc:
+            log.exception("The database could not be opened")
+            QMessageBox.warning(self, "Database", f"This database cannot be used, so the current one stays open.\n\n{explain_error(exc)}")
+            return
         self.detection.db_path = db_path
         self.detection.sensitivity = self._config.settings.detection_sensitivity
         self.detection.automatic = self._config.settings.auto_detect

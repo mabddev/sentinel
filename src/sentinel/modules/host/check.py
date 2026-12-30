@@ -56,7 +56,7 @@ class CheckResult:
 
     @property
     def serious(self) -> int:
-        counts = Counter(f["severity"] for f in self.findings)
+        counts = Counter(f["severity"] for f in self.findings if f.get("status") != "dismissed")
         return counts["critical"] + counts["high"]
 
     def summary(self) -> str:
@@ -86,6 +86,7 @@ def _windows_logs(folder: Path, notes: list[str]) -> Iterator[Path]:
 def _copied_logs(folder: Path, notes: list[str]) -> Iterator[Path]:
     """Copy log files, so that the evidence does not change while the originals grow."""
     known = [] if sys.platform == "win32" else list(SYSTEM_LOGS)
+    known += [p for name in known for end in (".*", "-*") for p in sorted(glob.glob(name + end))]  # rotated ones hold the days before
     paths = dict.fromkeys([*known, *(p for pattern in _WEB_LOGS for p in sorted(glob.glob(pattern)))])
     refused, oldest = [], time.time() - DAYS * 86400
     for name in paths:
@@ -96,7 +97,8 @@ def _copied_logs(folder: Path, notes: list[str]) -> Iterator[Path]:
             if path.stat().st_size > MAX_LOG:
                 notes.append(f"Not read: {name} is very large. Open it yourself if you need it.")
                 continue
-            target = folder / re.sub(r"[^\w.-]+", "_", name.strip("/"))
+            short = re.sub(r"[^\w.-]+", "_", name.strip("/"))[-60:]  # long paths do not work on Windows
+            target = folder / (f"{len(list(folder.iterdir()))} {short}" if (folder / short).exists() else short)
             shutil.copyfile(path, target)
             yield target
         except OSError:
@@ -110,7 +112,7 @@ def _copied_logs(folder: Path, notes: list[str]) -> Iterator[Path]:
                 subprocess.run([*JOURNALCTL, f"--since=-{DAYS}days"], stdout=file, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=300)
         except (OSError, subprocess.TimeoutExpired):
             notes.append("The systemd journal could not be read completely.")
-        if target.stat().st_size:
+        if target.is_file() and target.stat().st_size:
             yield target
 
 
@@ -145,9 +147,35 @@ def _age(path: Path) -> float:
         return 0.0
 
 
-def _forget_old(service: DetectionService, checks: Path) -> None:
-    """Replace earlier checks, but keep every one that has a reviewed finding."""
+def _own_folders(checks: Path) -> Iterator[Path]:
+    """Yield the folders of earlier checks, and never one that somebody else put there."""
     for folder in checks.glob("20*/"):
+        snapshot = next(folder.glob("* snapshot.json"), None)
+        if snapshot is None or folder.is_symlink() or not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d", folder.name):
+            continue
+        with snapshot.open("rb") as file:
+            if file.read(40).startswith(b'{"format": "sentinel-snapshot-'):
+                yield folder
+
+
+def _same(finding: dict[str, Any]) -> tuple:
+    return finding["detection_rule"], finding["title"], json.dumps(finding["observed_data"], sort_keys=True)
+
+
+def _forget_old(service: DetectionService, checks: Path, result: CheckResult) -> None:
+    """Replace earlier checks.  What the user decided about a finding is kept, also when this check found it again."""
+    new = {_same(f): f for f in result.findings}
+    folders = [f for f in _own_folders(checks) if result.snapshot is None or f != result.snapshot.parent]
+    places = {str(f.resolve()) for f in folders}
+    for old in service.list_findings():
+        again = new.get(_same(old))
+        if str(Path(old["source_file"] or "").parent) not in places or again is None or (old["status"] == "new" and not old["note"]):
+            continue
+        with get_connection(service.db_path) as conn:
+            conn.execute("UPDATE findings SET status = ?, note = ? WHERE finding_id = ?", (old["status"], old["note"], again["finding_id"]))
+            conn.execute("DELETE FROM findings WHERE finding_id = ?", (old["finding_id"],))
+        again.update(status=old["status"], note=old["note"])
+    for folder in folders:
         prefix = str(folder.resolve()) + os.sep
         with get_connection(service.db_path) as conn:
             kept = conn.execute(
@@ -173,6 +201,7 @@ def _load(result: CheckResult, service: DetectionService, paths: list[Path], can
             evidence = importer.import_file(path, cancel=cancel)
         except (OSError, ValueError) as exc:  # one odd file must not stop the check
             log.warning("Check: %s was not read: %s", path.name, exc)
+            result.notes.append(f"Not read: {path.name}. Its content could not be understood.")
             continue
         service.scan_logs(evidence.id, cancel=cancel)
         wanted.add(str(path.resolve()))
@@ -191,28 +220,46 @@ def check_computer(service: DetectionService, checks: Path, *, online: bool = Tr
         clean = None
     snapshot = take_snapshot(clean, cancel=cancel)
     count = len(snapshot["items"])
-    snapshot["items"] += malware.scan(_suspects(snapshot["items"], cancel), malware.listed_hashes(service.db_path), online=online, cancel=cancel)
+    snapshot["items"] += malware.scan(_suspects(snapshot["items"], cancel), malware.listed_hashes(service.db_path), online=online, cancel=cancel, notes=snapshot["notes"])
     result = CheckResult(items=count, notes=list(snapshot["notes"]), compared=bool(clean))
     if cancel and cancel():
         return result
-    _forget_old(service, checks)
     folder = _new_folder(checks)
     computer = re.sub(r"[^A-Za-z0-9_-]+", "_", snapshot["computer"]) or "computer"
     result.snapshot = folder / f"{computer} snapshot.json"
-    result.snapshot.write_text(json.dumps(snapshot), encoding="utf-8")
-    logs = [*(_windows_logs(folder, result.notes) if sys.platform == "win32" else ()), *_copied_logs(folder, result.notes)]
-    _load(result, service, [result.snapshot, *logs], cancel)
-    return result
+    try:
+        _write(result.snapshot, snapshot)
+        logs = [*(_windows_logs(folder, result.notes) if sys.platform == "win32" else ()), *_copied_logs(folder, result.notes)]
+        _load(result, service, [result.snapshot, *logs], cancel)
+        if not (cancel and cancel()):
+            _forget_old(service, checks, result)
+            return result
+    except Exception:
+        _discard(service, folder)
+        raise
+    _discard(service, folder)  # cancelled: the earlier check stays as it was
+    return CheckResult()
+
+
+def _discard(service: DetectionService, folder: Path) -> None:
+    service.remove_evidence_under(folder.resolve())
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _write(target: Path, snapshot: dict) -> None:
+    """Save a snapshot.  Linux allows file names that are no valid text, which the database cannot store."""
+    target.write_bytes(json.dumps(snapshot, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 def scan_folder(service: DetectionService, checks: Path, target: Path, *, online: bool = True, cancel: Cancel = None) -> CheckResult:
     """Check the files in one folder for malware."""
-    files = list(malware.candidates([target], cancel=cancel))
-    found = list(malware.scan(files, malware.listed_hashes(service.db_path), online=online, cancel=cancel))
-    result = CheckResult(items=len(files))
+    result = CheckResult()
+    files = list(malware.candidates([target], cancel=cancel, notes=result.notes))
+    result.items = len(files)
+    found = list(malware.scan(files, malware.listed_hashes(service.db_path), online=online, cancel=cancel, notes=result.notes))
     if found and not (cancel and cancel()):
         result.snapshot = _new_folder(Path(checks) / "folders") / "malware scan.json"
-        result.snapshot.write_text(json.dumps(describe(platform.node(), found)), encoding="utf-8")
+        _write(result.snapshot, describe(platform.node(), found))
         _load(result, service, [result.snapshot], cancel)
     return result
 

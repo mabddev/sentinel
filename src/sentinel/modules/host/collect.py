@@ -205,6 +205,8 @@ def _key(item: Item) -> tuple:
     """What makes an item the same one in two snapshots.  Numbers change with versions and sessions."""
     if item["kind"] == "listening":
         return item["kind"], item["name"].lower(), item.get("port") if (item.get("port") or 0) < 49152 else 0
+    if item["kind"] in ("account", "key"):  # here a number makes a difference: user1 is not user2
+        return item["kind"], item["name"], item.get("command"), item.get("where"), str(item.get("uid", "")), bool(item.get("admin"))
     where = item.get("path") or item.get("command") or ""
     return (item["kind"], *(re.sub(r"[0-9a-f]*\d[0-9a-f]*", "#", f"{x}".lower()) for x in (item["name"], where, item.get("where", ""))), bool(item.get("admin")))
 

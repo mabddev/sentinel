@@ -19,7 +19,7 @@ All notable changes to SENTINEL are documented in this file.
 - Notes on findings, Base64 text shown in clear, events around a finding, and a layer for the ATT&CK Navigator.
 - Your own AI providers, by address and key.
 - Steps for a first investigation, keyboard shortcuts (F1), and error messages that say what to do. Window size, page, filters, and column widths are remembered.
-- [How well SENTINEL detects](docs/DETECTION.md), compared with Hayabusa and Chainsaw, and what it misses.
+- [How well SENTINEL detects](https://github.com/mabddev/sentinel/blob/master/docs/DETECTION.md), compared with Hayabusa and Chainsaw, and what it misses.
 
 ### Changed
 - Detections and Log Analyzer show more of the list and fewer buttons.

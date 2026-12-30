@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Iterator
 
@@ -36,6 +37,8 @@ def web_shells(roots=WEB_ROOTS, cancel=None) -> Iterator[tuple[str, str]]:
                     return
                 path = Path(folder) / name
                 try:
+                    if not stat.S_ISREG(path.stat().st_mode):  # opening a named pipe would wait forever
+                        continue
                     with path.open("rb") as file:
                         text = file.read(MAX_BYTES).decode("utf-8", "replace")
                 except OSError:

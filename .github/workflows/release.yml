@@ -31,6 +31,8 @@ jobs:
           if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
           $app = Start-Process "$env:LOCALAPPDATA\Programs\SENTINEL\SENTINEL.exe" -ArgumentList "--check" -Wait -PassThru
           if ($app.ExitCode) { throw "SENTINEL failed its check" }
+          $version = & "$env:LOCALAPPDATA\Programs\SENTINEL\sentinel-cli.exe" --version
+          if ("$version" -notlike "SENTINEL *") { throw "The terminal program shows no text" }
 
       - uses: actions/upload-artifact@v4
         with:

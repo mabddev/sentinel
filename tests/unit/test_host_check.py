@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import zipfile
 
 import pytest
@@ -160,15 +161,26 @@ def test_check_scans_logs_and_compares(service, tmp_path, monkeypatch):
     check.remember_clean(checks, first.snapshot)
 
     items.append({"kind": "autostart", "name": "new", "command": "/opt/new", "where": "/etc/crontab"})
-    monkeypatch.setattr(check, "_new_folder", lambda c: (c / "2099").mkdir(parents=True, exist_ok=True) or c / "2099")
+    monkeypatch.setattr(check, "_new_folder", lambda c: (c / "2099-01-01 00.00.00").mkdir(parents=True, exist_ok=True) or c / "2099-01-01 00.00.00")
     second = check.check_computer(service, checks)
     assert second.compared and "Starts by itself since the clean state: new" in {f["title"] for f in second.findings}
     assert not first.snapshot.exists() and len(service.list_findings()) == 2  # the earlier check was replaced
 
     service.set_status(second.findings[0]["finding_id"], "confirmed")
-    monkeypatch.setattr(check, "_new_folder", lambda c: (c / "2100").mkdir(parents=True, exist_ok=True) or c / "2100")
+    monkeypatch.setattr(check, "_new_folder", lambda c: (c / "2100-01-01 00.00.00").mkdir(parents=True, exist_ok=True) or c / "2100-01-01 00.00.00")
+    (checks / "2024 audit").mkdir()  # not made by SENTINEL
+    stopped = check.check_computer(service, checks, cancel=lambda: (checks / "2100-01-01 00.00.00").exists())
+    assert not stopped.findings and second.snapshot.exists() and len(service.list_findings()) == 2  # nothing is lost
+    third = check.check_computer(service, checks)
+    assert [f["status"] for f in third.findings].count("confirmed") == 1 and len(service.list_findings()) == 2  # the decision is kept
+    assert (checks / "2024 audit").exists() and not second.snapshot.exists()
+
+    web.unlink()
+    items.pop()
+    service.set_status(next(f["finding_id"] for f in third.findings if f["status"] == "new"), "confirmed")
+    monkeypatch.setattr(check, "_new_folder", lambda c: (c / "2101-01-01 00.00.00").mkdir(parents=True, exist_ok=True) or c / "2101-01-01 00.00.00")
     check.check_computer(service, checks)
-    assert second.snapshot.exists()  # reviewed evidence stays
+    assert third.snapshot.exists()  # what was confirmed and is gone now stays as evidence
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="lists little on macOS")
@@ -253,3 +265,119 @@ def test_check_from_the_window(qtbot, tmp_path, monkeypatch):
     window.check_folder(folder)
     qtbot.waitUntil(lambda: "1 suspicious file(s) among 1" in window.dashboard.check_label.text(), timeout=5000)
     assert not buttons["findings"].isHidden() and buttons["clean"].isHidden()
+
+
+def test_logs_with_long_or_equal_names_are_all_copied(tmp_path, monkeypatch):
+    logs = []
+    for site in ("one", "two"):
+        log = tmp_path / site / ("deep" * 12) / "access.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(site)
+        logs.append(str(log))
+    monkeypatch.setattr(check, "SYSTEM_LOGS", {})
+    monkeypatch.setattr(check, "_WEB_LOGS", tuple(logs))
+    monkeypatch.setattr(check.shutil, "which", lambda name: None)
+    folder, notes = tmp_path / "copies", []
+    folder.mkdir()
+    copies = list(check._copied_logs(folder, notes))
+    assert [c.read_text() for c in copies] == ["one", "two"] and not notes and all(len(c.name) < 70 for c in copies)
+
+
+def test_failed_logins_survive_the_copy(service, tmp_path, monkeypatch):
+    import struct
+
+    record = struct.pack("<h2xi32s4s32s256s2hi2i16s20x", 6, 1, b"ssh:notty", b"", b"root", b"203.0.113.9", 0, 0, 0, 1767225600, 0, bytes(16))
+    (tmp_path / "btmp").write_bytes(record * 30)
+    (tmp_path / "btmp.1").write_bytes(record * 5)
+    monkeypatch.setattr(check, "SYSTEM_LOGS", {str(tmp_path / "btmp"): ""})
+    monkeypatch.setattr(check, "_WEB_LOGS", ())
+    monkeypatch.setattr(check.sys, "platform", "linux")
+    monkeypatch.setattr(check.shutil, "which", lambda name: None)
+    folder = tmp_path / "copies"
+    folder.mkdir()
+    copies = list(check._copied_logs(folder, []))
+    result = check.CheckResult()
+    check._load(result, service, copies, None)
+    assert len(copies) == 2 and result.events == 35 and any("brute force" in f["title"].lower() for f in result.findings)
+
+
+def test_odd_names_do_not_hide_findings(service, tmp_path):
+    items = [{"kind": "program", "name": "\udcff", "path": "/tmp/\udcff"}, {"kind": "account", "name": "eve", "uid": "0", "admin": True}]
+    target = tmp_path / "pc snapshot.json"
+    check._write(target, collect.describe("pc", items))
+    broken = tmp_path / "broken.json"
+    broken.write_text('{"message": "half \\ud800 pair", "user": "bob"}\n')
+    result = check.CheckResult(snapshot=target)
+    check._load(result, service, [target, broken, tmp_path / "missing.log"], None)
+    assert "eve has the same rights as root" in {f["title"] for f in result.findings} and result.events == 1
+    assert result.notes == ["Not read: missing.log. Its content could not be understood."]
+
+
+def test_files_made_to_break_the_check(tmp_path, monkeypatch):
+    with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
+        z.writestr("x", "x")
+    data = bytearray((tmp_path / "a.docx").read_bytes())
+    data[data.index(b"PK\x01\x02") + 6] = 99  # needs a version that does not exist
+    (tmp_path / "a.docx").write_bytes(data)
+    assert list(malware.scan([tmp_path / "a.docx"], online=False)) == []
+    monkeypatch.setattr(malware, "MAX_FILES", 1)
+    (tmp_path / "b.exe").write_bytes(b"MZ")
+    notes = []
+    assert len(list(malware.candidates([tmp_path], notes=notes))) == 1 and "Only the first 1 files" in notes[0]
+
+
+def test_lookups_stop_when_cancelled(tmp_path, monkeypatch):
+    files = []
+    for n in range(40):
+        files.append(tmp_path / f"{n}.exe")
+        files[-1].write_bytes(b"MZ" + bytes([n]))
+    asked = []
+    monkeypatch.setattr(malware, "_in_registry", lambda sha1: asked.append(sha1) or False)
+    assert list(malware.scan(files, cancel=lambda: len(asked) >= 1)) == [] and len(asked) < 40
+
+
+def test_accounts_are_compared_by_their_full_name():
+    items = [{"kind": "account", "name": "user2", "uid": "1001", "admin": False}]
+    collect.compare(items, [{"kind": "account", "name": "user1", "uid": "1000", "admin": False}])
+    assert items[0]["new"]
+
+
+def test_terminal_check_uses_the_settings(tmp_path, monkeypatch):
+    from sentinel import app
+    from sentinel.core.config import AppSettings, ConfigService
+
+    used = {}
+    settings = AppSettings(database_path=str(tmp_path / "mine.db"), look_up_hashes=False)
+    monkeypatch.setattr(ConfigService, "load", lambda self: settings)
+    monkeypatch.setattr(check, "check_computer", lambda service, checks, online: used.update(db=service.db_path, online=online) or check.CheckResult())
+    assert app.main(["--check-computer"]) == 0
+    assert used == {"db": tmp_path / "mine.db", "online": False}
+
+
+def test_closing_the_window_stops_jobs_and_a_new_database_is_made(qtbot, tmp_path):
+    from sentinel.core.config import ConfigService
+    from sentinel.gui import main_window
+
+    config = ConfigService(tmp_path / "settings.json")
+    config.settings.database_path = str(tmp_path / "w.db")
+    init_database(tmp_path / "w.db")
+    window = main_window.MainWindow(config)
+    qtbot.addWidget(window)
+    config.settings.database_path = str(tmp_path / "new.db")
+    window._on_settings_changed()
+    assert window.detection.db_path == tmp_path / "new.db" and window.detection.list_findings() == []
+
+    seen = []
+
+    def work(cancel=None):
+        seen.append("started")
+        for _ in range(500):
+            if cancel():
+                seen.append("stopped")
+                return
+            time.sleep(0.01)
+
+    window.job_manager.submit(work)
+    qtbot.waitUntil(lambda: seen == ["started"], timeout=4000)
+    window.close()
+    qtbot.waitUntil(lambda: seen == ["started", "stopped"], timeout=4000)

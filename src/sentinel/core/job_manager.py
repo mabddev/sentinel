@@ -202,6 +202,10 @@ class JobManager(QObject):
             log.debug("Cancelled queued job %s", job_id)
         return True
 
+    def cancel_all(self) -> None:
+        """Ask every job to stop, because the app closes."""
+        self._cancelled.update(self._jobs)
+
     def active_count(self) -> int:
         return self._pool.activeThreadCount()
 
@@ -212,6 +216,12 @@ class JobManager(QObject):
         self.job_started.emit(job.id)
 
     def _job_finished(self, job: Job) -> None:
+        try:
+            self._report(job)
+        except RuntimeError:  # the window is already gone
+            log.debug("Job %s ended after the app was closed", job.id)
+
+    def _report(self, job: Job) -> None:
         if job.status == JobStatus.COMPLETED:
             self.job_completed.emit(job.id, job.result)
         elif job.status == JobStatus.FAILED:

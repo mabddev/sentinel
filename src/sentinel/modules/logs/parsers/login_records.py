@@ -39,7 +39,7 @@ class LoginRecordParser(BaseParser):
     version = "1.0"
 
     def detect(self, file_path: Path, peek: bytes) -> float:
-        named = file_path.name.startswith(("wtmp", "btmp", "utmp"))
+        named = any(name in file_path.name for name in ("wtmp", "btmp", "utmp"))
         return (0.95 if named else 0.6) if b"\0" in peek and record_layout(peek) else 0.0
 
     def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
@@ -67,7 +67,7 @@ class LoginRecordParser(BaseParser):
             result.note(f"Cannot read {file_path}: {exc}")
 
     def parse_records(self, data: bytes, layout: struct.Struct, file_path: Path) -> Iterator[NormalizedEvent]:
-        failed = file_path.name.startswith("btmp")
+        failed = "btmp" in file_path.name  # also a copy, such as var_log_btmp
         for record in layout.iter_unpack(data):
             kind, process, line, _id, user, host, _e1, _e2, _session, seconds, _micro, address = record
             user, host, terminal = _text(user), _text(host), _text(line)

@@ -23,10 +23,16 @@ SENTINEL is an app for security analysis, complete on your computer or in your b
 
 In the desktop app, choose **Check this computer**. SENTINEL looks at running programs, everything that starts by itself, open connections, accounts, protection settings, recent downloads, website folders, and the logs of the last 7 days, including Apache, nginx, and IIS. Choose **Remember as clean** on a computer you trust, and later checks also report what has changed. Nothing on the computer is changed.
 
-A server without a desktop can be checked from a terminal. On Windows, leave out `sudo` and use a terminal that runs as administrator:
+A server without a desktop can be checked from a terminal. On Linux:
 
 ```sh
 sudo "$(command -v sentinel)" --check-computer --report report.html
+```
+
+On Windows, in a PowerShell window that runs as administrator (without the setup file, the command is `sentinel`):
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\SENTINEL\sentinel-cli.exe" --check-computer --report report.html
 ```
 
 It also flags files that are probably malware, by comparing their hashes with known-malware lists and by looking for signs such as a program disguised as a document. It is not an antivirus and removes nothing.
@@ -108,7 +114,7 @@ VirusTotal and cloud AI providers need your own key. Paste it into the app, whic
 - The AI sees labels such as `IP-1` in place of addresses and names, unless you turn that off. Passwords and keys it recognizes are always hidden.
 - The AI assistant asks before opening a new file. It can fill in a lookup, but only you can start it.
 - Files are never uploaded to VirusTotal, only their SHA-256.
-- **Check this computer** sends the SHA-1 hashes of unknown programs, never the files or their names, to the [Malware Hash Registry](https://www.team-cymru.com/mhr) of Team Cymru. You can turn that off in Settings, or with `--no-lookups`.
+- **Check this computer** sends the SHA-1 hashes of unknown programs, never the files or their names, to the [Malware Hash Registry](https://www.team-cymru.com/mhr) of Team Cymru. You can turn that off in Settings, or with `--no-lookups`, which a check with `sudo` needs because it uses the settings of root.
 - API keys are never written to disk.
 - Commands for the next steps are only shown. Check them before you run one.
 - Findings are leads to check, not proof of an attack.

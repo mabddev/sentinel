@@ -54,6 +54,8 @@ setup(
         Executable(
             str(ROOT / "src/sentinel/__main__.py"), base="gui", target_name="SENTINEL.exe", icon=str(ICON),
             shortcut_name="SENTINEL", shortcut_dir="ProgramMenuFolder", copyright="MIT License",
-        )
+        ),
+        # The same program for a terminal, where the one above shows no text
+        Executable(str(ROOT / "src/sentinel/__main__.py"), base="console", target_name="sentinel-cli.exe", icon=str(ICON), copyright="MIT License"),
     ],
 )

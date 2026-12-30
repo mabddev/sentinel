@@ -150,6 +150,21 @@ def insert_evidence(conn, evidence: EvidenceRecord) -> int:
 
 def insert_events(conn, evidence_id: int, events: Iterable[NormalizedEvent]) -> None:
     """Store parsed events.  The caller manages the transaction."""
+    events = list(events)
+    conn.execute("SAVEPOINT batch")
+    try:
+        _insert(conn, evidence_id, events)
+    except UnicodeEncodeError:  # half of a character pair, which JSON allows and the database does not
+        conn.execute("ROLLBACK TO batch")
+        for event in events:
+            for name, value in vars(event).items():
+                if isinstance(value, str):
+                    setattr(event, name, value.encode("utf-8", "replace").decode("utf-8"))
+        _insert(conn, evidence_id, events)
+    conn.execute("RELEASE batch")
+
+
+def _insert(conn, evidence_id: int, events: list[NormalizedEvent]) -> None:
     conn.executemany(
         """
         INSERT INTO events
