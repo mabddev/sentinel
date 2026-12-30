@@ -41,4 +41,7 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create ${{ github.ref_name }} (Get-Item dist\*.msi).FullName --title "SENTINEL ${{ github.ref_name }}" --generate-notes
+        run: |
+          # The notes are this version's part of the changelog
+          python -c "import pathlib; pathlib.Path('notes.md').write_text(pathlib.Path('CHANGELOG.md').read_text('utf-8').split('\n## [')[1].split('\n', 1)[1].strip(), 'utf-8')"
+          gh release create ${{ github.ref_name }} (Get-Item dist\*.msi).FullName --title "SENTINEL ${{ github.ref_name }}" --notes-file notes.md

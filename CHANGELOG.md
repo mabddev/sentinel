@@ -2,7 +2,7 @@
 
 All notable changes to SENTINEL are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-30
 
 ### Added
 - **Web app** that scans logs and captures inside the browser, and a project website.

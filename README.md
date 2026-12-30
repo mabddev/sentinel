@@ -46,7 +46,7 @@ The web app has the detections, attack story, event search, network view, and re
 
 ## How well does it detect?
 
-Measured with the current code and the default settings, on public recordings:
+Measured with version 0.4.0 and the default settings, on public recordings:
 
 | Test | Built-in rules | With Sigma rules |
 |---|---|---|
