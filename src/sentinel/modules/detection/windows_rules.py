@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Union
 
+from sentinel.modules.detection.command_table import match_command_line
 from sentinel.modules.detection.process_rules import SERVERS, process_started
-from sentinel.modules.detection.windows_common import ODD_FOLDER, Match, name_of, number
-from sentinel.modules.detection.windows_table import match_table
+from sentinel.modules.detection.windows_common import ODD_FOLDER, Match, name_of, number, registry_path, registry_value, stronger
+from sentinel.modules.detection.windows_table import TUNNELS_AND_HOSTS, match_table, table_screens
 
 if TYPE_CHECKING:
     from sentinel.modules.detection.log_rules import LogEvent
@@ -30,6 +32,7 @@ _TRUSTED_PLACE = re.compile(
 _SCRIPT_HOSTS = {
     "powershell.exe", "pwsh.exe", "cmd.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "wscript.exe", "cscript.exe", "taskmgr.exe",
 }
+_FAKE_WINDOWS = re.compile(r"^[a-z]:\\windows \\", _I)
 _SYSTEM_FOLDER = re.compile(r"^[a-z]:\\windows\\(?:system32|syswow64)\\[^\\]+$", _I)
 
 
@@ -79,6 +82,17 @@ def _library_loaded(e: LogEvent) -> Optional[Match]:
     in_system = bool(_SYSTEM_FOLDER.match(image))
     observed = {"program": image, "library": library}
     hijack = ("T1574.001", "DLL")
+    original = str(e.fields.get("OriginalFileName") or "").lower()
+    if image.lower() == library.lower() and unsigned and ODD_FOLDER.search(image) and original.endswith(".exe") and original != name_of(image) \
+            and "microsoft" in str(e.fields.get("Company") or "").lower():
+        return Match("SEN-L023", "high", f"{name_of(image)} pretends to be {original}", "It carries the description of a Microsoft program but not its signature.",
+                     ("T1036", "Masquerading"), observed)
+    if _FAKE_WINDOWS.match(library):
+        return Match("SEN-L024", "high", f"{name_of(library)} was loaded from a fake Windows folder", "The folder name has a space at its end to fool Windows.", _UAC, observed)
+    if unsigned and (folder := re.match(r"^[a-z]:\\windows\\system32\\.+\\", image, _I)) and library.lower().startswith(folder[0].lower()) \
+            and "\\" not in library[folder.end():] and library.lower().endswith(".dll"):
+        return Match("SEN-L025", "high", f"{name_of(image)} loaded the unsigned library {name_of(library)} from its own folder",
+                     "Files next to a Windows program are signed. This one was probably placed there.", hijack, observed)
     if not in_system or not library.lower().endswith((".dll", ".cpl", ".ocx")):
         return None
     if library.startswith("\\\\"):
@@ -151,6 +165,15 @@ _FILES = (
      "SEN-L020", "high", "Program hidden behind another file", ("T1564.004", "NTFS File Attributes")),
     (re.compile(r"\\apppatch\\custom\\.*\.sdb$", _I), "SEN-L020", "high", "Patch that changes how programs start",
      ("T1546.011", "Application Shimming")),
+    (re.compile(r"^[a-z]:\\windows \\", _I), "SEN-L024", "high", "File in a fake Windows folder", _UAC),
+    (re.compile(r"\\(?:sam|security|system|ntds)\.(?:save|hive?|bak|dmp|sav)$", _I), "SEN-L016", "high", "Copy of stored Windows passwords",
+     ("T1003.002", "Security Account Manager")),
+    (re.compile(r"\\(?:word|excel)\\(?:startup|xlstart)\\[^\\]+\.(?:dotm|xl[asl]m?|xll|wll)$", _I), "SEN-L020", "medium", "Add-in that Office opens at every start",
+     ("T1137", "Office Application Startup")),
+    (re.compile(r"\\(?:windows)?powershell\\(?:v1\.0\\)?(?:microsoft\.\w+_)?profile\.ps1$", _I), "SEN-L020", "medium", "Script that PowerShell runs at every start",
+     ("T1546.013", "PowerShell Profile")),
+    (re.compile(r"\\spool\\drivers\\color\\.+\.(?:exe|dll|bat|ps1)$|\\windows\\(?:tasks|tracing|debug)\\.+\.(?:exe|dll|bat|ps1|vbs)$", _I), "SEN-L031", "high",
+     "Program hidden in a Windows folder", ("T1036.005", "Match Legitimate Resource Name or Location")),
 )
 
 
@@ -230,6 +253,38 @@ _REGISTRY = (
      "SEN-L009", "medium", "Office macro protection was lowered", ("T1112", "Modify Registry")),
     (re.compile(r"\\PowerShell\\.*\\ExecutionPolicy$", _I), re.compile(r"^(?:unrestricted|bypass)$", _I),
      "SEN-L009", "medium", "PowerShell script protection was lowered", ("T1059.001", "PowerShell")),
+    (re.compile(r"\\Control\\Lsa\\(?:OSConfig\\)?(?:Security Packages|Notification Packages|Authentication Packages)$", _I), _ANY,
+     "SEN-L020", "high", "Library added to the Windows login service", ("T1547.005", "Security Support Provider")),
+    (re.compile(r"\\Control\\Lsa\\(?:DisableRestrictedAdmin|RunAsPPL|NoLMHash)$", _I), _OFF, "SEN-L009", "high", "Protection of passwords was switched off", _LSASS),
+    (re.compile(r"\\Policies\\System\\LocalAccountTokenFilterPolicy$", _I), _ON, "SEN-L009", "medium", "Local administrators may control this computer remotely",
+     ("T1112", "Modify Registry")),
+    (re.compile(r"\\Winlogon\\SpecialAccounts\\UserList\\", _I), _OFF, "SEN-L010", "high", "Account hidden from the logon screen", ("T1564.002", "Hidden Users")),
+    (re.compile(r"\\DNS\\Parameters\\ServerLevelPluginDll$", _I), _ANY, "SEN-L025", "high", "DNS server told to load an extra library", ("T1574.001", "DLL")),
+    (re.compile(r"\\Services\\NTDS\\(?:LsaDbExtPt|DirectoryServiceExtPt)$|\\Microsoft\\Office test\\Special\\Perf|\\AMSI\\Providers\\"
+                r"|\\Environment\\COR(?:ECLR)?_(?:ENABLE_PROFILING|PROFILER\w*)$|\\Terminal Server\\WinStations\\RDP-Tcp\\InitialProgram$", _I), _ANY,
+     "SEN-L020", "high", "Setting that loads extra code was added", ("T1112", "Modify Registry")),
+    (re.compile(r"\\TermService\\Parameters\\ServiceDll$", _I), re.compile(r"^(?!.*\\system32\\termsrv\.dll$).+", _I), "SEN-L009", "high",
+     "Remote Desktop service was replaced", ("T1505.005", "Terminal Services DLL")),
+    (re.compile(r"\\W32Time\\TimeProviders\\.+\\DllName$", _I), re.compile(r"^(?!.*\\(?:w32time|vmictimeprovider)\.dll$).+", _I), "SEN-L020", "high",
+     "Library added to the time service", ("T1547.003", "Time Providers")),
+    (re.compile(r"\\Print\\Monitors\\[^\\]+\\Driver$", _I), re.compile(r"[\\/]"), "SEN-L020", "high", "Library added to the print service",
+     ("T1547.010", "Port Monitors")),
+    (re.compile(r"\\PowerShell\\ScriptBlockLogging\\EnableScriptBlockLogging$|\\Windows Script\\Settings\\AmsiEnable$|\\\.NETFramework\\ETWEnabled$"
+                r"|\\WINEVT\\Channels\\Microsoft-Windows-(?:Sysmon|PowerShell|Windows Defender|TaskScheduler)[^\\]*\\Enabled$"
+                r"|\\WMI\\Autologger\\(?:EventLog-(?:Security|System|Application)|Defender\w+)\\Start$", _I), _OFF,
+     "SEN-L009", "high", "Logging or script scanning was switched off", ("T1562.002", "Disable Windows Event Logging")),
+    (re.compile(r"\\Services\\(?:EventLog|WinDefend|Sense|WdFilter|mpssvc|wscsvc|Sysmon\w*)\\Start$", _I), re.compile(r"0x0*4\)?$"),
+     "SEN-L009", "high", "Protection or logging was set not to start", ("T1562.001", "Disable or Modify Tools")),
+    (re.compile(r"^HK(?:U|CU).*\\CLSID\\\{[^}]+\}\\(?:ScriptletURL|TreatAs)(?:\\|$)", _I), _ANY, "SEN-L020", "high", "Windows component replaced for one user",
+     ("T1546.015", "Component Object Model Hijacking")),
+    (re.compile(r"\\Outlook\\(?:WebView\\\w+\\URL|Today\\UserDefinedUrl)$", _I), re.compile(r"https?://|\\\\", _I), "SEN-L020", "high",
+     "Outlook opens a web page at start", ("T1137.004", "Outlook Home Page")),
+    (re.compile(r"\\Terminal Services\\Shadow$", _I), re.compile(r"0x0*[24]\)?$"), "SEN-L009", "high", "Remote Desktop sessions can be watched without asking",
+     ("T1563.002", "RDP Hijacking")),
+    (re.compile(r"\\Policies\\System\\(?:DisableTaskMgr|DisableRegistryTools)$|\\Policies\\Microsoft\\Windows\\System\\DisableCMD$", _I), _ON,
+     "SEN-L009", "medium", "Windows tools were locked for the user", ("T1112", "Modify Registry")),
+    (re.compile(r"\\Internet Settings\\AutoConfigURL$", _I), re.compile(r"https?://", _I), "SEN-L026", "low", "Internet traffic sent through a proxy script",
+     ("T1557", "Adversary-in-the-Middle")),
 )
 
 
@@ -278,10 +333,11 @@ _REPLICATION = re.compile(r"1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444
 def _registry_edited(e: LogEvent) -> Optional[Match]:
     """Judge a change in the Security log like one that Sysmon saw."""
     f = e.fields
-    f.setdefault("TargetObject", f"{f.get('ObjectName') or ''}\\{f.get('ObjectValueName') or ''}")
-    f.setdefault("Details", f.get("NewValue"))
-    f.setdefault("Image", f.get("ProcessName"))
-    return _registry_set(e)
+    return _registry_set(replace(e, fields={
+        "TargetObject": registry_path(str(f.get("ObjectName") or ""), str(f.get("ObjectValueName") or "")),
+        "Details": registry_value(str(f.get("NewValue") or ""), str(f.get("NewValueType") or "")),
+        "Image": f.get("ProcessName"), **f,
+    }))
 
 
 def _directory_access(e: LogEvent) -> Optional[Match]:
@@ -296,6 +352,10 @@ _DIRECTORY_TRICKS = {
     "msds-allowedtoactonbehalfofotheridentity": ("Computer lets another account act for its users", ("T1098", "Account Manipulation")),
     "msds-keycredentiallink": ("Extra login key added to an account", ("T1098", "Account Manipulation")),
     "gpcmachineextensionnames": ("Group policy given new functions", ("T1484.001", "Group Policy Modification")),
+    "mspki-certificate-name-flag": ("Certificate template was changed", ("T1649", "Steal or Forge Authentication Certificates")),
+    "mspki-enrollment-flag": ("Certificate template was changed", ("T1649", "Steal or Forge Authentication Certificates")),
+    "msds-allowedtodelegateto": ("An account may now act for other users", ("T1098", "Account Manipulation")),
+    "scriptpath": ("Logon script of an account was changed", ("T1037.003", "Network Logon Script")),
     "gpcuserextensionnames": ("Group policy given new functions", ("T1484.001", "Group Policy Modification")),
 }
 
@@ -304,6 +364,12 @@ def _directory_change(e: LogEvent) -> Optional[Match]:
     f = e.fields
     attribute, target = str(f.get("AttributeLDAPDisplayName") or "").lower(), str(f.get("ObjectDN") or "")
     observed = {"username": f.get("SubjectUserName"), "object": target, "attribute": attribute, "value": str(f.get("AttributeValue") or "")[:300]}
+    value = str(f.get("AttributeValue") or "").lower()
+    if attribute == "ntsecuritydescriptor" and re.match(r"dc=", target, _I) and "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2" in value:
+        return Match("SEN-L011", "medium", "Rights to copy domain passwords may have been given", "The rights of the whole domain were changed. Check who holds the right to replicate.",
+                     ("T1222", "File and Directory Permissions Modification"), observed)
+    if attribute == "serviceprincipalname" and str(f.get("ObjectClass") or "").lower() == "user" and "14674" in str(f.get("OperationType") or ""):
+        return Match("SEN-L016", "medium", "User account turned into a service account", "This makes its password open to cracking.", ("T1558.003", "Kerberoasting"), observed)
     if attribute in _DIRECTORY_TRICKS:
         title, technique = _DIRECTORY_TRICKS[attribute]
         return Match("SEN-L011", "high", title, f"{target} was changed.", technique, observed)
@@ -339,6 +405,9 @@ def _account_change(e: LogEvent) -> Optional[Match]:
 
 def _group_listed(e: LogEvent) -> Optional[Match]:
     program, sid = name_of(str(e.fields.get("CallerProcessName") or "")), str(e.fields.get("TargetSid") or "")
+    if sid == "S-1-5-32-544" and program in ("", "-") and number(e.fields.get("CallerProcessId") or 1) == 0 and not str(e.fields.get("SubjectUserName") or "$").endswith("$"):
+        return Match("SEN-L007", "medium", f"{e.fields.get('SubjectUserName')} listed the administrators from another computer",
+                     "Tools that map a network ask many computers for this list.", ("T1069.001", "Local Groups"), {"username": e.fields.get("SubjectUserName")})
     if sid != "S-1-5-32-544" or program not in ("net.exe", "net1.exe", "powershell.exe", "pwsh.exe", "wmic.exe", "cmd.exe"):
         return None
     return Match("SEN-L007", "low", f"{e.fields.get('SubjectUserName')} listed the administrators", f"It was done with {program}.",
@@ -365,6 +434,13 @@ def _share_access(e: LogEvent) -> Optional[Match]:
         if number(e.fields.get("AccessMask") or 0) & 0x2:
             return Match("SEN-L021", "high", f"{name_of(target)} copied to this computer over {share[3:].strip(chr(92))}",
                          "A program was written through an administrator share.", ("T1570", "Lateral Tool Transfer"), observed)
+    if re.search(r"(?:^|\\)(?:ntds\.dit|config\\(?:sam|security)|login data|ntuser\.dat|\w*lsass\w*\.dmp)$|\\microsoft\\(?:protect|credentials)\\.", target, _I) \
+            and e.ip not in ("", "127.0.0.1", "::1"):
+        return Match("SEN-L016", "high", f"Stored passwords were read from another computer ({name_of(target)})", f"{e.ip} opened the file over the network.",
+                     ("T1555", "Credentials from Password Stores"), observed)
+    if share.endswith("\\SYSVOL") and number(e.fields.get("AccessMask") or 0) & 0x2 and re.search(r"\\(?:scheduledtasks\.xml|gpttmpl\.inf|scripts\.ini|[^\\]+\.(?:exe|bat|ps1|vbs|msi))$", target, _I):
+        return Match("SEN-L020", "medium", f"Group policy file changed: {name_of(target)}", "Every computer that the policy applies to will run or use it.",
+                     ("T1484.001", "Group Policy Modification"), observed)
     if share.endswith("\\IPC$"):
         if match := next((p for p in _PIPES if p[0].search("\\" + target)), None):
             return Match(match[1], match[2], match[3], f"The named pipe {target} was used over the network.", match[4], observed)
@@ -462,6 +538,7 @@ def _sql_command(e: LogEvent) -> Optional[Match]:
                  {"details": e.text.strip()[:300]})
 
 
+_FILE_HOSTS = re.compile(TUNNELS_AND_HOSTS, _I)
 _KNOWN_DOWNLOADS = re.compile(
     r"^https?://(?:[\w-]+\.)*(?:microsoft\.com|windowsupdate\.com|windows\.net|msedge\.net|office\.(?:com|net)|sfx\.ms|live\.com|google\.com|googleapis\.com"
     r"|gvt1\.com|mozilla\.(?:org|net)|adobe\.com|visualstudio\.com|azureedge\.net|akamaized\.net|dropbox\.com|hp\.com|dell\.com|lenovo\.com)[/:]", _I)
@@ -476,6 +553,8 @@ def _background_download(e: LogEvent) -> Optional[Match]:
                      technique, observed)
     if _KNOWN_DOWNLOADS.match(url):
         return None
+    if _FILE_HOSTS.search(url.split("/")[2] if url.count("/") > 1 else ""):
+        return Match("SEN-L026", "high", f"Background download from {url.split('/')[2]}", "Anyone can put files on this site without a name.", technique, observed)
     if re.match(r"^https?://\d{1,3}(?:\.\d{1,3}){3}[:/]", url, _I) or re.search(r"\.(?:exe|dll|ps1|bat|vbs|hta|scr|7z|rar)(?:$|\?)", url, _I):
         return Match("SEN-L026", "medium", f"Background download from {url.split('/')[2] if url.count('/') > 1 else url}",
                      "The Windows transfer service fetched a file from an unusual place.", technique, observed)
@@ -536,9 +615,13 @@ def _script(e: LogEvent) -> Optional[Match]:
     return None
 
 
+def _program_started(e: LogEvent) -> Optional[Match]:
+    return stronger(process_started(e), match_command_line(e))
+
+
 # event ID -> (part of the log's name, check)
 _CHECKS: dict[str, tuple[tuple[str, Callable[[Any], Optional[Match]]], ...]] = {
-    "1": (("sysmon", process_started),),
+    "1": (("sysmon", _program_started),),
     "3": (("sysmon", _connection),),
     "6": (("sysmon", _driver_loaded),),
     "7": (("sysmon", _library_loaded),),
@@ -554,7 +637,7 @@ _CHECKS: dict[str, tuple[tuple[str, Callable[[Any], Optional[Match]]], ...]] = {
     "21": (("sysmon", _wmi_subscription),),
     "25": (("sysmon", _tampering),),
     "5861": (("wmi-activity", _wmi_subscription),),
-    "4688": (("security", process_started),),
+    "4688": (("security", _program_started),),
     "4657": (("security", _registry_edited),),
     "4662": (("security", _directory_access),),
     "5136": (("security", _directory_change),),
@@ -586,6 +669,39 @@ _CHECKS: dict[str, tuple[tuple[str, Callable[[Any], Optional[Match]]], ...]] = {
     "15281": (("application", _sql_command),),
     "15457": (("application", _sql_command),),
 }
+
+
+def _any_of(*parts: Union[str, re.Pattern]) -> re.Pattern:
+    return re.compile("|".join(f"(?:{p if isinstance(p, str) else p.pattern})" for p in parts), _I)
+
+
+# What the busiest events need at least for their check to match: (fields, pattern) pairs, any line of them
+_NEEDED: dict[str, tuple[tuple[tuple[str, re.Pattern], ...], ...]] = {
+    "3": ((("Image", _any_of(*(re.escape(name) + r"\W*$" for name in sorted(_QUIET_ONLINE)))),), (("DestinationPort", re.compile(r"\D|^0|^(?:88|135|445|3389|5985|5986)$")),)),
+    "6": ((("Signed", re.compile(r"^false$", _I)),), (("ImageLoaded", ODD_FOLDER),)),
+    "7": ((("Signed", re.compile(r"^false$", _I)),), (("ImageLoaded", re.compile(r"^(?:\\\\|[a-z]:\\windows \\)", _I)),)),
+    "10": ((("TargetImage", re.compile(r"lsass\.exe", _I)),), (("CallTrace", re.compile(r"UNKNOWN\(")),)),
+    "11": ((("TargetFilename", _any_of(*(p for p, *_rest in _FILES), r"\.(?:aspx?|ashx|asmx|php\d?|jspx?|exe|dll|sys|bat|cmd|vbs|vbe|js|jse|ps1|hta|scr)$")),),),
+    "13": ((("TargetObject", _any_of(*(p for p, *_rest in _REGISTRY))),),),
+    "17": ((("PipeName", _any_of(*(p for p, *_rest in _PIPES))),),),
+    "4624": ((("@address", _ANY),), (("LogonType", re.compile(r"^9$")),)),
+    "4656": ((("ObjectName", re.compile(r"\\lsass\.exe$", _I)),),),
+    "4662": ((("Properties", _REPLICATION),),),
+    "4768": ((("TicketEncryptionType", re.compile(r"^\s*(?:0x0*1[78]|2[34])\s*$", _I)),),),
+    "4799": ((("TargetSid", re.compile(r"^S-1-5-32-544$")),),),
+}
+_NEEDED.update({"15": _NEEDED["11"], "18": _NEEDED["17"], "4663": _NEEDED["4656"], "4769": _NEEDED["4768"]})
+
+
+def screens() -> Iterator[tuple[str, str, list[tuple[list[str], re.Pattern]]]]:
+    """Yield ``(event ID, part of the log's name, [(fields, pattern), ...])``: only events that fit one of these can match."""
+    for number, checks in _CHECKS.items():
+        for log_name, _check in checks:
+            for line in _NEEDED.get(number, ((),)):
+                yield number, log_name, [([name], pattern) for name, pattern in line]
+    yield from table_screens()
+    for number in ("4625", "4771"):
+        yield number, "", [(["@address"], _ANY)]
 
 
 def match_windows(event: LogEvent) -> Optional[Match]:

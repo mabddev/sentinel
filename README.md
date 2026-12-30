@@ -47,13 +47,13 @@ The web app has the detections, attack story, event search, network view, and re
 
 | | |
 |---|---|
-| **Detections** | 46 built-in rules for logs and captures: brute force, web attacks, password theft, code injection, stolen administrator rights, reverse shells, port scans, beaconing, DNS tunnelling, and more. Over 3,000 free rules of the [Sigma](https://github.com/SigmaHQ/sigma) and [Hayabusa](https://github.com/Yamato-Security/hayabusa-rules) projects are added on first start. Each finding says what to do next, with commands for Windows and Linux to check and copy; SENTINEL never runs them. Write your own rules, and ignore what is normal for you. |
+| **Detections** | 46 built-in rules for logs and captures: brute force, web attacks, password theft, code injection, stolen administrator rights, reverse shells, port scans, beaconing, DNS tunnelling, and more. Over 3,000 free rules of the [Sigma](https://github.com/SigmaHQ/sigma) and [Hayabusa](https://github.com/Yamato-Security/hayabusa-rules) projects are added on first start. Each finding says what to do next, with commands for Windows and Linux to check and copy; SENTINEL never runs them. **Explain this** says in plain words what happened, why it matters, and what to do. Write your own rules, and ignore what is normal for you. |
 | **Attack story** | Shows one attack step by step on a timeline: who came in, how, and what they did next. |
 | **Live Monitor** | Watches this computer's logs or any log file, and alerts you when an attack appears. On Linux it follows the systemd journal, syslog, audit, web server, and login records. |
-| **Search** | One box (Ctrl+K) finds an address, user, file, or domain in findings, events, and captures. Filters understand `user:root -cron after:2026-01-15`, and you can save them. |
-| **Log Analyzer** | Reads Windows event logs (`.evtx` and XML), syslog, the systemd journal, `auditd`, `wtmp` and `btmp` login records, Apache, nginx, IIS, Windows firewall, and Zeek logs, JSON, CSV, and plain text, also compressed (`.gz`, `.xz`, `.bz2`), plus Suricata alerts (`eve.json`) and Nmap results (`-oX`), piece by piece so that large files fit. Lists who logged in from where, and shows text hidden in Base64. |
+| **Search** | One box (Ctrl+K) finds an address, user, file, or domain in findings, events, and captures. Filters understand `user:root -cron after:2026-01-15`, and you can save them. In the lists of findings and events you can also type a question, such as "who failed to log in yesterday?". |
+| **Log Analyzer** | Reads Windows event logs (`.evtx` and XML), syslog, the systemd journal, `auditd`, `wtmp` and `btmp` login records, Apache, nginx, IIS, Windows firewall, and Zeek logs, JSON, CSV, and plain text, also compressed (`.gz`, `.xz`, `.bz2`), plus Suricata alerts (`eve.json`) and Nmap results (`-oX`), piece by piece so that large files fit. A reader written in Rust makes this several times faster. Lists who logged in from where, and shows text hidden in Base64. |
 | **Network Forensics** | Built-in PCAP and PCAPNG reader for conversations, DNS, web requests, and TLS server names. |
-| **AI Assistant** | Reads your findings, logs, and captures to answer questions, and opens the right page for you. Works with OpenAI, Google Gemini, Anthropic Claude, or Ollama on your own computer. You can add any other service with an OpenAI-compatible address. |
+| **AI Assistant** | Reads your findings, logs, and captures to answer questions, and opens the right page for you. It can also explain a finding, sum up a check, or write a search. Works with OpenAI, Google Gemini, Anthropic Claude, or Ollama on your own computer. You can add any other service with an OpenAI-compatible address. |
 | **Threat Intelligence** | Look up any address, domain, link, or file hash without an account. Paste text to pull out the addresses, domains, and hashes in it, with the likely hash format. Tor relays and five threat lists are downloaded for you and compared with your evidence. VirusTotal works with your own key. |
 | **Investigations** | Groups related findings, builds a timeline, and exports HTML, PDF, or JSON reports with your notes. **Verify evidence** checks by SHA-256 that no file has changed, and a record that shows tampering lists what was done. |
 | **Configuration Builder** | Creates firewall and SSH configurations, with a preview, backup, and rollback. |
@@ -68,12 +68,12 @@ SENTINEL was tested on public recordings of real attack techniques that were hel
 
 | Tool | Attack recordings flagged, of 121 | As high or critical |
 |---|---|---|
-| **SENTINEL with community rules** (added on first start) | **88%** | **71%** |
+| **SENTINEL with community rules** (added on first start) | **89%** | **73%** |
 | Hayabusa | 87% | 64% |
 | Chainsaw | 79% | 60% |
-| SENTINEL with only its own rules | 61% | 47% |
+| SENTINEL with only its own rules | 69% | 52% |
 
-On three clean Windows computers with 1.16 million events, SENTINEL reported 37 high or critical findings, Hayabusa 75 alerts, and Chainsaw 306. SENTINEL joins repeated events into one finding, which keeps its number low. A finding is a lead to check, not proof.
+On three clean Windows computers with 1.16 million events, SENTINEL reported 38 high or critical findings, Hayabusa 75 alerts, and Chainsaw 306. SENTINEL joins repeated events into one finding, which keeps its number low. A finding is a lead to check, not proof.
 
 The recordings are from [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES). They cover Windows only, and most show a single technique in a few events, so expect different numbers on your own logs. [All results, how they were measured, and what SENTINEL misses](docs/DETECTION.md).
 
@@ -128,7 +128,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The code is in `src/sentinel`: `gui` for the pages, `modules` for parsing, detection, and integrations, and `core` for storage, settings, and background jobs. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for what has changed.
+The code is in `src/sentinel`: `gui` for the pages, `modules` for parsing, detection, and integrations, and `core` for storage, settings, and background jobs. `reader` is the fast log reader in Rust; `pip install ./reader` builds it, and everything works without it. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for what has changed.
 
 ## License
 

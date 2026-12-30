@@ -52,6 +52,7 @@ from sentinel.modules.detection.response import advice_text
 from sentinel.modules.detection.rulebook import EXCEPTION_FIELDS, CustomRule, ExceptionEntry, ImportResult
 from sentinel.modules.detection.service import STATUSES, save_finding
 from sentinel.modules.logs.importer import LogImporter
+from sentinel.modules.plain import explain_finding, finding_prompt
 from sentinel.modules.logs.preset import build_default_registry
 from sentinel.modules.network.extraction import is_private_ip, normalize_ip
 
@@ -80,7 +81,7 @@ class DetectionsPanel(QWidget):
     lookup_requested = Signal(str)  # indicator to look up online
     REMEMBERED = ("severity_combo", "status_combo", "search")
     events_requested = Signal(str)  # a search for the Log Analyzer
-    explain_requested = Signal(str, str)  # AI prompt, finding ID
+    explain_requested = Signal(str, str, str)  # title, text, text for an AI model
 
     def __init__(self, service: DetectionService, job_manager: Optional[JobManager] = None, parent=None):
         super().__init__(parent)
@@ -157,7 +158,7 @@ class DetectionsPanel(QWidget):
 
         bar = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter, for example: ip:203.0.113.66 -scan after:2026-01-15")
+        self.search.setPlaceholderText("Filter, for example ip:203.0.113.66 -scan, or type a question and press Enter: serious findings since yesterday")
         self.search.setToolTip(search_help(FINDING_FIELDS))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
@@ -177,7 +178,7 @@ class DetectionsPanel(QWidget):
         bar.addWidget(self.search, stretch=1)
         bar.addWidget(self.severity_combo)
         bar.addWidget(self.status_combo)
-        self.saved_searches = SavedSearches(self.search, "findings", ("technique:T1110", "severity:critical", "status:confirmed", "-dns"))
+        self.saved_searches = SavedSearches(self.search, "findings", FINDING_FIELDS, ("technique:T1110", "severity:critical", "status:confirmed", "-dns"))
         bar.addWidget(self.saved_searches)
         layout.addLayout(bar)
 
@@ -202,6 +203,7 @@ class DetectionsPanel(QWidget):
         actions.addStretch(1)
         self.action_buttons: list[QPushButton] = []
         for label, handler, tip in (
+            ("Explain this", self._request_explanation, "Says in plain words what happened, why it matters, and what to do."),
             ("Confirm", lambda: self._set_status("confirmed"), "Mark as a real problem."),
             ("Dismiss", lambda: self._set_status("dismissed"), "Hide it; later scans keep it hidden."),
             ("Note…", self._edit_note, "Write down what you found out. It is part of the report."),
@@ -217,7 +219,6 @@ class DetectionsPanel(QWidget):
             ("Copy next steps", self._copy_steps),
             ("Show the events around it", self._show_events),
             ("Look up address online", self._request_lookup),
-            ("Explain with AI…", self._request_explanation),
             ("Ignore findings like this…", lambda: self._add_exception(self.current_finding())),
         ):
             more.addAction(label, handler)
@@ -598,16 +599,8 @@ class DetectionsPanel(QWidget):
 
     def _request_explanation(self) -> None:
         finding = self.current_finding()
-        if not finding:
-            return
-        data = finding["observed_data"]
-        facts = "\n".join(f"{k}: {v}" for k, v in data.items() if v not in (None, "", [], {}))
-        self.explain_requested.emit(
-            "Explain this security finding in plain language. Say how likely it is to be a false alarm, "
-            "what to check next, and how to respond.\n\n"
-            f"{finding['title']}\n{finding['explanation']}\n{facts}",
-            finding["finding_id"],
-        )
+        if finding:
+            self.explain_requested.emit("Explanation", explain_finding(finding), finding_prompt(finding))
 
     def _export_dialog(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export findings", "sentinel-detections.csv", "CSV files (*.csv)")

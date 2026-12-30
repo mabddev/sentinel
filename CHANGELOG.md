@@ -2,6 +2,24 @@
 
 All notable changes to SENTINEL are documented in this file.
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- **A fast log reader written in Rust** for every log format, and for choosing which events the rules must look at. On the logs of three clean Windows computers, checking 1.16 million events took about a fifth of the time. It gave the same findings as the Python code on all recordings compared. The Windows setup file contains it, and the install scripts add it where one is ready for your system. Without it, everything still works, only slower.
+- Linux journal files (`.journal`) open on Windows and macOS too, with the fast reader.
+- **Explain this** on every finding says in plain words what happened, why it matters, and what to do. **In plain words** does the same for a check of the computer and for an attack story. This needs no AI. If you have set up a provider, it can write the text again, after you agree to send it.
+- **Type a question as a search:** "who failed to log in yesterday?" becomes a filter when you press Enter. An AI model can write harder ones, which you see before they are used.
+- Filters accept alternatives, such as `4625|4771`.
+- About 90 more checks for Windows logs: command lines, registry values, planted files, requests from other computers, and lookups of tunnel and file sharing sites. With only its own rules, SENTINEL now flags 69% of the attack recordings held back for testing, up from 61%. With the community rules it is 89%, up from 88%.
+
+### Changed
+- Kerberos tickets with old encryption are recognized however the log writes the number.
+- Command lines made to slow down a rule no longer hold up a scan.
+
+### Fixed
+- Several Sigma rules that compare fields or registry values did not match Windows security logs.
+- Addresses reserved for examples, as in the demo, were said to be inside your network.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

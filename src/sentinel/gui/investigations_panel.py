@@ -47,6 +47,7 @@ from sentinel.modules.correlation.report_data import load_findings, report_data
 from sentinel.modules.correlation.reports import ReportExporter
 from sentinel.modules.correlation.story import Story, build_stories
 from sentinel.modules.correlation.timeline import InvestigationTimeline
+from sentinel.modules.plain import explain_story, summary_prompt
 
 log = get_logger(__name__)
 
@@ -55,6 +56,7 @@ class InvestigationsPanel(QWidget):
     """Attack stories, related findings, timeline, and report export."""
 
     finding_requested = Signal(str)  # finding ID
+    explain_requested = Signal(str, str, str)  # title, text, text for an AI model
     report_exported = Signal()
 
     REMEMBERED = ("tl_type_combo",)
@@ -104,6 +106,10 @@ class InvestigationsPanel(QWidget):
         self.story_box.currentIndexChanged.connect(self._show_story)
         chooser.addWidget(QLabel("Attack:"))
         chooser.addWidget(self.story_box, stretch=1)
+        self.explain_btn = QPushButton("In plain words")
+        self.explain_btn.setToolTip("Retells the attack step by step and says what to do first.")
+        self.explain_btn.clicked.connect(self._explain_story)
+        chooser.addWidget(self.explain_btn)
         story_layout.addLayout(chooser)
         self.story_summary = QLabel("")
         self.story_summary.setObjectName("storySummary")
@@ -296,9 +302,18 @@ class InvestigationsPanel(QWidget):
     def has_story(self) -> bool:
         return bool(self._stories)
 
-    def _show_story(self) -> None:
+    def _explain_story(self) -> None:
+        if story := self._chosen_story():
+            text = explain_story(story)
+            self.explain_requested.emit("The attack in plain words", text, summary_prompt(text, "one attack, step by step"))
+
+    def _chosen_story(self) -> Optional[Story]:
         index = self.story_box.currentIndex()
-        story = self._stories[index] if 0 <= index < len(self._stories) else None
+        return self._stories[index] if 0 <= index < len(self._stories) else None
+
+    def _show_story(self) -> None:
+        story = self._chosen_story()
+        self.explain_btn.setEnabled(story is not None)
         self.story_summary.setText(story.summary if story else "")
         self.story_view.set_story(story)
 

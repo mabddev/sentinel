@@ -7,6 +7,7 @@ import gzip
 import io
 import ipaddress
 import lzma
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,13 +45,18 @@ def open_log(file_path: Path, newline: Optional[str] = None) -> TextIO:
     return io.TextIOWrapper(raw, encoding=encoding, errors="replace", newline=newline)
 
 
+LATEST = 32e9  # the year 2984; Windows cannot convert much later times
+
+
 def epoch_timestamp(value: Union[str, int, float, None]) -> Optional[str]:
     """Convert seconds since 1970, or milli-, micro-, or nanoseconds, to ISO 8601."""
     try:
         seconds = float(value)  # type: ignore[arg-type]
+        if not math.isfinite(seconds):  # an absurd number, which would never get smaller
+            return None
         while seconds > 1e11:
             seconds /= 1000
-        return datetime.fromtimestamp(int(seconds), tz=timezone.utc).isoformat() if seconds > 0 else None
+        return datetime.fromtimestamp(int(seconds), tz=timezone.utc).isoformat() if 0 < seconds < LATEST else None
     except (TypeError, ValueError, OverflowError, OSError):
         return None
 

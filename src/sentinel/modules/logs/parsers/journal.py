@@ -1,4 +1,4 @@
-"""Reads the systemd journal: exports made with ``journalctl -o json``, and journal files on Linux."""
+"""Reads the systemd journal: exports made with ``journalctl -o json``, and journal files."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def journal_event(entry: dict, file_path: Path, parser: BaseParser, line_number:
 
 
 class JournalFileParser(BaseParser):
-    """Binary ``.journal`` files, read with the ``journalctl`` command."""
+    """Binary ``.journal`` files.  Without the fast reader, the ``journalctl`` command reads them."""
 
     name = "linux.journal"
     version = "1.0"
@@ -69,7 +69,7 @@ class JournalFileParser(BaseParser):
             )
         except OSError:
             raise ValueError(
-                "Journal files can only be opened on Linux. There, run: "
+                "Without the fast reader, journal files can only be opened on Linux. There, run: "
                 f"journalctl --file {file_path.name} -o json > journal.json, and open journal.json here."
             ) from None
         try:

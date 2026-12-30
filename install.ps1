@@ -133,6 +133,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to install SENTINEL."
 }
 
+# The fast log reader is a ready-made file of the same release. Without it, logs are read with Python, which is slower.
+$ErrorActionPreference = "Continue"
+$Version = & $VenvPython -c "import sentinel; print(sentinel.__version__)"
+& $VenvPython -m pip install --quiet --disable-pip-version-check --upgrade --no-index --find-links "https://github.com/mabddev/sentinel/releases/expanded_assets/v$Version" "sentinel-reader==$Version" 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Write-Host "Added the fast log reader." } else { Write-Host "No fast log reader for this version or system. SENTINEL reads logs with Python instead." }
+$ErrorActionPreference = "Stop"
+
 # Create a .cmd shim (handles spaces in paths cleanly).
 $ShimContent = "@echo off`r`n`"$VenvPython`" -m sentinel %*`r`n"
 Set-Content -Path $Launcher -Value $ShimContent -Encoding ASCII

@@ -7,9 +7,7 @@ size of a file is not limited by memory.  Evidence files are never modified.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
-from itertools import islice
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -19,6 +17,7 @@ from sentinel.core.parser_registry import ParserRegistry, sha256_file
 from sentinel.models.evidence import EvidenceRecord
 from sentinel.models.event import NormalizedEvent
 from sentinel.modules.evidence import record
+from sentinel.modules.logs.fast import read_rows, to_row
 
 log = get_logger(__name__)
 
@@ -91,13 +90,16 @@ class LogImporter:
         with get_connection(self._db_path) as conn:
             evidence.id = insert_evidence(conn, evidence)
             try:
-                events = parser.iter_events(file_path, result, cancel=cancel)
-                # Short transactions, so other parts of the app are not locked out.
-                while batch := list(islice(events, BATCH_SIZE)):
-                    conn.execute("BEGIN")
-                    insert_events(conn, evidence.id, batch)
-                    conn.execute("COMMIT")
-                    evidence.record_count += len(batch)
+                for rows in read_rows(parser, file_path, result, cancel=cancel):
+                    # Short transactions, so other parts of the app are not locked out.
+                    for start in range(0, len(rows), BATCH_SIZE):
+                        if cancel and cancel():
+                            break
+                        batch = rows[start:start + BATCH_SIZE]
+                        conn.execute("BEGIN")
+                        insert_rows(conn, evidence.id, batch, parser.name, parser.version)
+                        conn.execute("COMMIT")
+                        evidence.record_count += len(batch)
                 if cancel and cancel():
                     raise ImportCancelled("Import cancelled; nothing was kept.")
                 evidence.diagnostics = list(result.diagnostics)
@@ -150,36 +152,31 @@ def insert_evidence(conn, evidence: EvidenceRecord) -> int:
 
 def insert_events(conn, evidence_id: int, events: Iterable[NormalizedEvent]) -> None:
     """Store parsed events.  The caller manages the transaction."""
-    events = list(events)
+    for event in events:
+        insert_rows(conn, evidence_id, [to_row(event)], event.parser_name, event.parser_version)
+
+
+def insert_rows(conn, evidence_id: int, rows: list[tuple], name: str, version: str) -> None:
+    """Store events in the form that the readers give.  The caller manages the transaction."""
     conn.execute("SAVEPOINT batch")
     try:
-        _insert(conn, evidence_id, events)
+        _insert(conn, evidence_id, rows, name, version)
     except UnicodeEncodeError:  # half of a character pair, which JSON allows and the database does not
         conn.execute("ROLLBACK TO batch")
-        for event in events:
-            for name, value in vars(event).items():
-                if isinstance(value, str):
-                    setattr(event, name, value.encode("utf-8", "replace").decode("utf-8"))
-        _insert(conn, evidence_id, events)
+        clean = [tuple(v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else v for v in row) for row in rows]
+        _insert(conn, evidence_id, clean, name, version)
     conn.execute("RELEASE batch")
 
 
-def _insert(conn, evidence_id: int, events: list[NormalizedEvent]) -> None:
+def _insert(conn, evidence_id: int, rows: list[tuple], name: str, version: str) -> None:
     conn.executemany(
         """
         INSERT INTO events
-            (evidence_id, timestamp, platform, source, event_type, event_id, severity, source_ip, destination_ip,
-             username, hostname, message, raw_event, source_specific, parser_name, parser_version, record_offset, line_number)
+            (evidence_id, timestamp, platform, source, event_type, event_id, severity, source_ip, destination_ip, username, hostname,
+             message, raw_event, source_specific, record_offset, line_number, parser_name, parser_version)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (
-            (
-                evidence_id, e.timestamp, e.platform, e.source, e.event_type, e.event_id, e.severity, e.source_ip,
-                e.destination_ip, e.username, e.hostname, e.message, json.dumps(e.raw_event, default=str),
-                json.dumps(e.source_specific, default=str), e.parser_name, e.parser_version, e.record_offset, e.line_number,
-            )
-            for e in events
-        ),
+        ((evidence_id, *row[:15], *(("text", "1.0") if row[15] else (name, version))) for row in rows),
     )
 
 

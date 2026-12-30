@@ -1,6 +1,7 @@
 """Builds SENTINEL-<version>-win64.msi, a setup file that needs no Python.
 
     pip install PySide6-Essentials PyYAML evtx cx_Freeze
+    pip install ./reader        (optional: the fast log reader, needs Rust)
     python packaging/windows/setup.py bdist_msi
 
 The program is installed for the current user, without administrator rights.
@@ -9,6 +10,7 @@ The program is installed for the current user, without administrator rights.
 from __future__ import annotations
 
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 from cx_Freeze import Executable, setup
@@ -32,7 +34,7 @@ setup(
     options={
         "build_exe": {
             "path": [str(ROOT / "src"), *sys.path],
-            "packages": ["sentinel", "yaml", "evtx"],
+            "packages": ["sentinel", "yaml", "evtx", *(["sentinel_reader"] if find_spec("sentinel_reader") else [])],
             "excludes": ["tkinter", "unittest", "pydoc_data", "test", "setuptools", "pip", "cx_Freeze", *UNUSED_QT],
             "include_files": [(str(ROOT / "LICENSE"), "LICENSE.txt")],
             "include_msvcr": True,

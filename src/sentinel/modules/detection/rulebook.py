@@ -8,7 +8,7 @@ import tempfile
 import re
 import uuid
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Union
@@ -150,6 +150,7 @@ class RuleSet:
     custom: list[CustomRule] = field(default_factory=list)
     sigma: list[SigmaRule] = field(default_factory=list)
     exceptions: list[ExceptionEntry] = field(default_factory=list)
+    screen: Any = field(default=None, repr=False)  # made at the first scan
 
     def is_off(self, rule_id: str) -> bool:
         return any(e.rule_id == rule_id and not e.value for e in self.exceptions)
@@ -186,13 +187,19 @@ class RuleMatcher:
 
     def __init__(self, rules: RuleSet):
         self._custom = [(r, r.test()) for r in rules.custom if not rules.is_off(r.rule_id)]
+        self._all = rules.sigma
         self._sigma = [r for r in rules.sigma if not rules.is_off(r.rule_id)]
+        self._off = {r.rule_id for r in rules.sigma} - {r.rule_id for r in self._sigma}
         self._for_source: dict[tuple, _Shelf] = {}
         self._custom_hits: dict[tuple, Any] = {}
         self._sigma_hits: dict[tuple, Any] = {}
 
-    def add(self, event: "LogEvent", request: Optional[Mapping[str, str]], new_group: Callable[[], Any]) -> None:
-        """Test one event.  ``new_group`` makes the object that collects matches."""
+    def add(self, event: "LogEvent", request: Optional[Mapping[str, str]], new_group: Callable[[], Any],
+            hint: Union[bool, list[int]] = True) -> None:
+        """Test one event.  ``new_group`` makes the object that collects matches.
+
+        ``hint`` lists the numbers of the only Sigma rules that could match, if that is known.
+        """
         for rule, test in self._custom:
             if test(event):
                 names = {"source_ip": event.ip, "username": event.user, "hostname": event.host}
@@ -201,22 +208,25 @@ class RuleMatcher:
                 if group is None:
                     group = self._custom_hits[(rule.rule_id, value)] = new_group()
                 group.add(event, sample=event.message)
-        if not self._sigma:
+        if not self._sigma or not hint:
             return
         record = Record(event.fields, event.text, channel=event.source, event_id=event.event_id,
                         platform=event.platform, request=request)
-        key = (record.windows, record.channel, record.event_id, record.web, "msg=audit(" in event.text)
+        for rule in self._likely(record, event.text) if hint is True else [self._all[n] for n in hint]:  # type: ignore[union-attr]
+            if rule.rule_id not in self._off and rule.matches(record):
+                group = self._sigma_hits.get((rule.rule_id, event.host))
+                if group is None:
+                    group = self._sigma_hits[(rule.rule_id, event.host)] = new_group()
+                group.add(event, sample=event.text)
+
+    def _likely(self, record: Record, text: str) -> Iterable[SigmaRule]:
+        key = (record.windows, record.channel, record.event_id, record.web, "msg=audit(" in text)
         shelf = self._for_source.get(key)
         if shelf is None:
             if len(self._for_source) > 5000:
                 self._for_source.clear()
             shelf = self._for_source[key] = _Shelf([r for r in self._sigma if r.applies_to(record)])
-        for rule in shelf.for_event(record):
-            if rule.matches(record):
-                group = self._sigma_hits.get((rule.rule_id, event.host))
-                if group is None:
-                    group = self._sigma_hits[(rule.rule_id, event.host)] = new_group()
-                group.add(event, sample=event.text)
+        return shelf.for_event(record)
 
     def finish(self, make: Callable[..., Finding]) -> list[Finding]:
         """Return the findings so far.  ``make`` builds one from a group."""
@@ -268,7 +278,7 @@ class RuleBook:
             try:
                 definition = json.loads(row["definition"])
                 if row["kind"] == "sigma":
-                    rules.sigma.append(compile_rule(definition))
+                    rules.sigma.append(replace(compile_rule(definition), rule_id=row["rule_id"]))
                 else:
                     rules.custom.append(CustomRule(**definition))
             except (ValueError, TypeError):
@@ -285,6 +295,8 @@ class RuleBook:
         """Add the rules from a file, folder, or ZIP archive; ``only`` limits the file names."""
         result = ImportResult()
         accepted: dict[str, tuple] = {}
+        with get_connection(self.db_path) as conn:
+            taken = {r["rule_id"]: json.loads(r["definition"]).get("id") for r in conn.execute("SELECT rule_id, definition FROM detection_rules WHERE kind = 'sigma'")}
         for name, document in read_rule_files(path):
             if only and not only.search(name):
                 continue
@@ -301,7 +313,11 @@ class RuleBook:
             except SigmaError as exc:
                 result.refused[str(exc)] += 1
                 continue
-            accepted[rule.rule_id] = (rule.rule_id, "sigma", rule.title, rule.severity, document)
+            # A few rules begin with the same letters in their number, so the later one keeps the whole number
+            rule_id, number = rule.rule_id, document.get("id")
+            if number and taken.setdefault(rule_id, number) != number:
+                rule_id = f"SEN-S-{str(number).replace('-', '')}"
+            accepted[rule_id] = (rule_id, "sigma", rule.title, rule.severity, document)
         with get_connection(self.db_path) as conn:
             conn.execute("BEGIN")
             try:
@@ -318,8 +334,9 @@ class RuleBook:
     def download_sigma(self, cancel=None) -> ImportResult:
         """Fetch the rules of the Sigma and Hayabusa projects and add them."""
         total = ImportResult()
-        for url, only in ((SIGMA_URL, None), (HAYABUSA_URL, _HAYABUSA_OWN)):
-            data = fetch(url, timeout=60)
+        # Both first, so a failed download leaves the rules as they were
+        archives = [(fetch(url, timeout=60), only) for url, only in ((SIGMA_URL, None), (HAYABUSA_URL, _HAYABUSA_OWN))]
+        for data, only in archives:
             with tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / "rules.zip"
                 path.write_bytes(data)

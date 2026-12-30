@@ -3,6 +3,7 @@
     failed password            both words
     "failed password"          the exact words
     -sshd                      without this word
+    4625|4771                  one of these; also "remote desktop"|rdp
     ip:10.0.0.5 user:root      only in this field
     after:2026-01-15           from this time (UTC), also after:"2026-01-15 09:30"
 """
@@ -14,7 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional
 
-_TERM_RE = re.compile(r'(?P<no>-)?(?:(?P<field>[A-Za-z]+):)?(?:"(?P<exact>[^"]*)"?|(?P<word>\S+))')
+_TERM_RE = re.compile(r'(?P<no>-)?(?:(?P<field>[A-Za-z]+):)?(?P<value>(?:"[^"]*(?:"|$)|[^\s"|]\S*?(?=[|\s]|$))(?:\|(?:"[^"]*(?:"|$)|[^\s"|]\S*?(?=[|\s]|$)))*|\S+)')
+_PART_RE = re.compile(r'"([^"]*)"?|([^|]+)')
 _TIME_RE = re.compile(r"\d{4}(?:-\d{2}(?:-\d{2}(?:[T ]\d{2}(?::\d{2}(?::\d{2})?)?)?)?)?")
 # What users type -> column of the events table
 EVENT_FIELDS = {
@@ -30,6 +32,11 @@ class Term:
     text: str  # in lower case
     field: str = ""
     without: bool = False
+    others: tuple[str, ...] = ()  # each of them fits as well as the text
+
+    @property
+    def choices(self) -> tuple[str, ...]:
+        return (self.text, *self.others)
 
 
 def parse(text: str, fields: Iterable[str]) -> list[Term]:
@@ -37,16 +44,22 @@ def parse(text: str, fields: Iterable[str]) -> list[Term]:
     known, terms = {*fields, *_TIMES}, []
     for match in _TERM_RE.finditer(text):
         name = (match["field"] or "").lower()
-        value = match["exact"] if match["exact"] is not None else match["word"]
+        parts = [exact or word for exact, word in _PART_RE.findall(match["value"]) if exact or word]
         if name and name not in known:
-            value, name = f"{match['field']}:{value}", ""
-        if not value:
+            if match["value"].startswith('"'):
+                parts[:1] = [f"{match['field']}:{parts[0]}"] if parts else [f"{match['field']}:"]
+            else:
+                parts = [part for exact, word in _PART_RE.findall(f"{match['field']}:{match['value']}") if (part := exact or word)]
+            name = ""
+        if not parts:
             continue
+        value = parts[0]
         if name in _TIMES:
             if not _TIME_RE.fullmatch(value):
                 continue  # still being typed
             value = value.replace(" ", "T")
-        terms.append(Term(value.lower() if name not in _TIMES else value, name, bool(match["no"])))
+        others = () if name in _TIMES else tuple(p.lower() for p in parts[1:])
+        terms.append(Term(value.lower() if name not in _TIMES else value, name, bool(match["no"]), others))
     return terms
 
 
@@ -71,9 +84,10 @@ def matches(terms: Iterable[Term], text: str, fields: Mapping[str, Any], time: O
         if term.field in _TIMES:
             found = _in_time(term, (time or "").replace(" ", "T"))
         elif term.field:
-            found = term.text in str(fields.get(term.field) or "").lower()
+            value = str(fields.get(term.field) or "").lower()
+            found = any(choice in value for choice in term.choices)
         else:
-            found = term.text in text
+            found = any(choice in text for choice in term.choices)
         if found == term.without:
             return False
     return True
@@ -82,7 +96,7 @@ def matches(terms: Iterable[Term], text: str, fields: Mapping[str, Any], time: O
 def event_condition(text: str) -> tuple[str, list[str]]:
     """Return an SQL condition on the events table, and its values."""
     everything = " || ' ' || ".join(
-        f"coalesce({c}, '')" for c in ("timestamp", "platform", "source", "event_type", "event_id", "severity", "source_ip", "destination_ip",
+        f"coalesce({c}, '')" for c in ("substr(timestamp, 1, 19)", "platform", "source", "event_type", "event_id", "severity", "source_ip", "destination_ip",
                                        "username", "hostname", "message")
     )
     parts, values = ["1"], []
@@ -92,7 +106,7 @@ def event_condition(text: str) -> tuple[str, list[str]]:
         else:
             columns = EVENT_FIELDS.get(term.field)
             where = " || ' ' || ".join(f"coalesce({c}, '')" for c in columns) if columns else everything
-            part = f"instr(lower({where}), ?) > 0"
-        parts.append(f"NOT ({part})" if term.without else part)
-        values.append(term.text)
+            part = " OR ".join(f"instr(lower({where}), ?) > 0" for _choice in term.choices)
+        parts.append(f"NOT ({part})" if term.without else f"({part})")
+        values.extend(term.choices)
     return " AND ".join(parts), values

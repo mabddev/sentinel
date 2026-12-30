@@ -220,7 +220,7 @@ def test_table_of_windows_checks(event, title):
 def test_table_is_complete():
     from sentinel.modules.detection.common import RULES
 
-    assert all(c.rule_id in RULES and c.severity in ("high", "medium", "low") for c in _TABLE)
+    assert all(c.rule_id in RULES and c.severity in ("critical", "high", "medium", "low") for c in _TABLE)
     assert match_table(type("E", (), {"event_id": "0", "source": "", "fields": {}})()) is None
 
 
@@ -232,8 +232,8 @@ def test_sigma_fields_compare_and_rename():
     assert "Rule by Ann." in same.meaning  # the licence of the rules asks for it
     event = Record({"NewProcessName": r"C:\a.exe", "ParentProcessName": r"C:\A.exe"}, "", channel="Security", event_id="4688", platform="windows")
     assert same.applies_to(event) and same.matches(event)
-    registry = rule("registry_set", {"s": {"TargetObject|startswith": "HKLM\\", "Details": "1"}, "condition": "s"})
-    event = Record({"ObjectName": r"\REGISTRY\MACHINE\X", "ObjectValueName": "y", "NewValue": "1"}, "", channel="Security", event_id="4657", platform="windows")
+    registry = rule("registry_set", {"s": {"TargetObject|startswith": "HKLM\\", "Details": "DWORD (0x00000001)"}, "condition": "s"})
+    event = Record({"ObjectName": r"\REGISTRY\MACHINE\X", "ObjectValueName": "y", "NewValueType": "%%1876", "NewValue": "1"}, "", channel="Security", event_id="4657", platform="windows")
     assert registry.applies_to(event) and registry.matches(event)
 
 

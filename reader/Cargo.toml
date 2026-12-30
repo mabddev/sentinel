@@ -1,0 +1,28 @@
+[package]
+name = "sentinel-reader"
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Reads log files quickly for SENTINEL"
+
+[lib]
+name = "sentinel_reader"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+evtx = { version = "0.18.0", default-features = false }
+fancy-regex = "0.22"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode"] }
+lzma-rs = "0.3"
+memchr = "2"
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
+rayon = "1.12"
+regex = "1.13"
+ruzstd = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"

@@ -185,7 +185,7 @@ def test_cancelled_and_interrupted_imports_leave_nothing(tmp_path):
     init_database(db)
     log = tmp_path / "a.log"
     log.write_text("Jan  1 00:00:00 h sshd[1]: hello\n" * 5000, encoding="utf-8")
-    calls = iter([False] * 3000)
+    calls = iter([False] * 3)
     with pytest.raises(ImportCancelled):
         LogImporter(build_default_registry(), db).import_file(log, cancel=lambda: next(calls, True))
     with get_connection(db) as conn:

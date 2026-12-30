@@ -61,7 +61,10 @@ class CheckResult:
 
     def summary(self) -> str:
         verdict = f"{self.serious} serious finding(s) to look at." if self.serious else "Nothing serious found."
-        return f"{verdict} Checked {self.items:,} programs, settings, and connections, and {self.events:,} events from {len(self.files)} log(s)."
+        return f"{verdict} {self.checked()}"
+
+    def checked(self) -> str:
+        return f"Checked {self.items:,} programs, settings, and connections, and {self.events:,} events from {len(self.files)} log(s)."
 
 
 def _windows_logs(folder: Path, notes: list[str]) -> Iterator[Path]:

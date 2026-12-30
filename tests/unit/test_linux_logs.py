@@ -25,7 +25,7 @@ SSH = f"sshd[4242]: Failed password for root from {BAD} port 5555 ssh2"
 
 
 def _utmp(user: str, host: str, seconds: int, kind: int = 6, arm: bool = False) -> bytes:
-    layout, end = ("<h2xi32s4s32s256s2h4xq2q16s20s4x", b"") if arm else ("<h2xi32s4s32s256s2hi2i16s20s", b"")
+    layout, end = ("<h2xi32s4s32s256s2hq2q16s20s4x", b"") if arm else ("<h2xi32s4s32s256s2hi2i16s20s", b"")
     return struct.pack(layout, kind, 77, b"ssh:notty", b"ts/0", user.encode(), host.encode(), 0, 0, 0, seconds, 0, bytes(16), bytes(20)) + end
 
 
@@ -101,7 +101,8 @@ def test_journal_export(scan):
     assert rules == {"SEN-L001"}  # the program's own command line is not an attack
 
 
-def test_journal_file_needs_linux(scan, monkeypatch):
+def test_journal_file_without_the_fast_reader_needs_linux(scan, monkeypatch):
+    monkeypatch.setenv("SENTINEL_PYTHON_READER", "1")
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
     with pytest.raises(ValueError, match="journalctl --file"):
         scan("system.journal", b"LPKSHHRH" + bytes(200))

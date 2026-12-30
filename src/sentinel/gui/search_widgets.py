@@ -6,18 +6,21 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QInputDialog, QLabel, QLineEdit, QMenu, QPushButton, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
 
 from sentinel.core.job_manager import JobManager
 from sentinel.gui.widgets import PageHeader, make_table
 from sentinel.modules.find import find_everywhere
+from sentinel.modules.plain import is_question, search_for
 
 HELP = (
     "Words are combined: failed password\n"
     'Exact words: "failed password"\n'
     "Without a word: -sshd\n"
+    "One of several: 4625|4771\n"
     "In one field: {fields}\n"
-    'Time (UTC): after:2026-01-15  before:"2026-01-15 09:30"'
+    'Time (UTC): after:2026-01-15  before:"2026-01-15 09:30"\n'
+    "Or type a question and press Enter: who failed to log in yesterday?"
 )
 
 
@@ -26,11 +29,14 @@ def search_help(fields: Iterable[str]) -> str:
 
 
 class SavedSearches(QPushButton):
-    """A menu of searches the user saved, with a few examples."""
+    """A menu of searches the user saved, with a few examples.  It also turns questions in the box into searches."""
 
-    def __init__(self, box: QLineEdit, name: str, examples: Iterable[str], parent: Optional[QWidget] = None):
+    ai_requested = Signal(QLineEdit, str, tuple)  # box, question, fields
+
+    def __init__(self, box: QLineEdit, name: str, fields: tuple, examples: Iterable[str], parent: Optional[QWidget] = None):
         super().__init__("Saved searches", parent)
-        self._box, self._name, self._examples = box, name, tuple(examples)
+        self._box, self._name, self._fields, self._examples = box, name, tuple(fields), tuple(examples)
+        box.returnPressed.connect(self.understand)
         self._store: dict = {}
         self._menu = QMenu(self)
         self._menu.aboutToShow.connect(self._fill)
@@ -43,6 +49,16 @@ class SavedSearches(QPushButton):
     def _saved(self) -> dict[str, str]:
         everything = self._store.setdefault("searches", {})
         return everything.setdefault(self._name, {})
+
+    def understand(self) -> None:
+        """Replace a question in the box with the search it asks for."""
+        text = self._box.text().strip()
+        if not is_question(text):
+            return
+        if search := search_for(text, findings=self._name == "findings"):
+            self._box.setText(search)
+        else:
+            QToolTip.showText(self._box.mapToGlobal(self._box.rect().bottomLeft()), "Name something to look for, such as a user, an address, a time, or failed logins.", self._box)
 
     def save(self, title: str) -> None:
         """Keep the current search under a name."""
@@ -58,6 +74,8 @@ class SavedSearches(QPushButton):
             remove = self._menu.addMenu("Remove")
             for title in self._saved:
                 remove.addAction(title.replace("&", "&&"), lambda t=title: self._saved.pop(t, None))
+        question = self._box.text().strip()
+        self._menu.addAction("Write a search with AI…", lambda: self.ai_requested.emit(self._box, question, self._fields)).setEnabled(len(question.split()) > 1)
         self._menu.addSection("Examples")
         for text in self._examples:
             self._menu.addAction(text, lambda t=text: self._box.setText(t))

@@ -216,12 +216,12 @@ class LogViewer(QWidget):
 
         toolbar = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText('Filter, for example: "failed password" ip:203.0.113.66 -cron after:2026-01-15')
+        self.search.setPlaceholderText('Filter, for example "failed password" ip:203.0.113.66, or type a question and press Enter: who failed to log in yesterday?')
         self.search.setToolTip(search_help(EVENT_FIELDS))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search_changed)
         toolbar.addWidget(self.search, stretch=1)
-        self.saved_searches = SavedSearches(self.search, "events", ('"failed password"', "user:root -cron", "id:4625", "severity:error"))
+        self.saved_searches = SavedSearches(self.search, "events", tuple(EVENT_FIELDS), ('"failed password"', "user:root -cron", "id:4625", "severity:error"))
         toolbar.addWidget(self.saved_searches)
         events_layout.addLayout(toolbar)
 
@@ -470,7 +470,7 @@ class LogViewer(QWidget):
         filtered = [
             r for r in self._all_rows
             if matches(
-                terms, " ".join(str(r.get(c) or "") for c in _SEARCHED).lower(),
+                terms, " ".join(str(r.get(c) or "")[:19 if c == "timestamp" else None] for c in _SEARCHED).lower(),
                 {name: " ".join(str(r.get(c) or "") for c in columns) for name, columns in EVENT_FIELDS.items()}, r["timestamp"],
             )
         ]

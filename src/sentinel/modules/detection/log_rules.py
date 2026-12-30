@@ -15,10 +15,12 @@ from sentinel.modules.detection.common import Rule, densest_window, iso, make_fi
 from sentinel.modules.detection.host_rules import match_snapshot
 from sentinel.modules.detection.patterns import SCANNER_AGENTS, match_command, match_web_attack
 from sentinel.modules.detection.rulebook import RuleSet
+from sentinel.modules.detection.screen import EventScreen, Hint, worth_checking
 from sentinel.modules.detection.tool_rules import risky_service, suricata_alert
 from sentinel.modules.detection.unusual import LoginHabits, ProgramHabits
 from sentinel.modules.detection.windows_common import Match
 from sentinel.modules.detection.windows_rules import event_severity, match_windows
+from sentinel.modules.logs import fast
 from sentinel.modules.logs.parsers import find_timestamp
 from sentinel.modules.logs.parsers.snapshot_parser import SOURCE as SNAPSHOT
 
@@ -41,6 +43,9 @@ _ACCESS_RE = re.compile(
 )
 _FAIL_WORDS = re.compile(r"\b(?:fail(?:ed|ure)?|denied|invalid|incorrect)\b", re.IGNORECASE)
 _OK_WORDS = re.compile(r"\b(?:accepted|success(?:ful|fully)?|logged in)\b", re.IGNORECASE)
+
+# A message that matches none of these, and no command or web request, needs no closer look
+_MESSAGES = (_SSH_FAIL_RE, _SSH_OK_RE, _PAM_FAIL_RE, _USERADD_RE, _GROUPADD_RE, _SUDO_FAIL_RE, _SUDO_MSG_RE)
 
 # Windows event ID -> (rule, severity, title)
 _WINDOWS_EVENTS = {
@@ -191,12 +196,16 @@ def detect_in_events(
 
     ``scope`` identifies the evidence, so repeated scans give the same IDs.
     """
+    rules = rules or RuleSet()
     detector = LogDetector(scope, sensitivity, rules)
-    for index, row in enumerate(rows):
+    if rules.screen is None and fast.available():
+        rules.screen = EventScreen(rules.sigma, _MESSAGES, _ACCESS_RE, [*((number, _EVENT_CHANNEL.get(number, "")) for number in _WINDOWS_EVENTS), ("18456", "")])
+    screen = rules.screen if fast.available() else None
+    for index, (row, hint) in enumerate(worth_checking(screen, rows, everything=bool(rules.custom), cancel=cancel)):
         if cancel and index % 500 == 0 and cancel():
             return []
-        detector.add_row(row)
-    return detector.findings()
+        detector.add_row(row, hint)
+    return [] if cancel and cancel() else detector.findings()
 
 
 class LogDetector:
@@ -236,8 +245,8 @@ class LogDetector:
             )
         )
 
-    def add_row(self, row: Mapping[str, Any]) -> None:
-        """Take one stored event into account."""
+    def add_row(self, row: Mapping[str, Any], hint: Hint = True) -> None:
+        """Take one stored event into account.  ``hint`` tells which Sigma rules to try."""
         row = dict(row)
         event = _normalize(row)
         event.fields.setdefault("event_type", row.get("event_type"))
@@ -321,7 +330,7 @@ class LogDetector:
         if event.source == SNAPSHOT:
             for match in match_snapshot(event):
                 self._add_windows(event, match)
-        self._matcher.add(event, request, _Group)
+        self._matcher.add(event, request, _Group, hint)
 
     def _add_windows(self, event: LogEvent, match: Match) -> None:
         """Join events that show the same thing into one finding."""

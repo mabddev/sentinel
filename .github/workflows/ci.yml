@@ -42,6 +42,24 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      # The other Python version shows that everything works without the module.
+      - name: Build the fast log reader
+        if: matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          python -m pip install ./reader
+          python -c "import sentinel_reader; print(sentinel_reader.__version__)"
+
+      - name: Check the Rust code
+        if: matrix.python-version == '3.12' && runner.os == 'Linux'
+        working-directory: reader
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+
       - name: Verify install.sh syntax
         if: runner.os != 'Windows'
         run: sh -n install.sh

@@ -12,7 +12,7 @@ from sentinel.models.event import NormalizedEvent
 from sentinel.modules.logs.parsers import epoch_timestamp
 
 # Fields: type, process, terminal, id, user, host, exit status (2), session, seconds, microseconds, address
-_LAYOUTS = tuple(struct.Struct(f) for f in ("<h2xi32s4s32s256s2hi2i16s20x", "<h2xi32s4s32s256s2h4xq2q16s24x"))  # PC, and 64-bit ARM
+_LAYOUTS = tuple(struct.Struct(f) for f in ("<h2xi32s4s32s256s2hi2i16s20x", "<h2xi32s4s32s256s2hq2q16s24x"))  # PC, and 64-bit ARM
 _BOOT, _LOGIN, _USER, _END = 2, 6, 7, 8
 
 

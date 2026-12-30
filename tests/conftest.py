@@ -26,7 +26,7 @@ def qapp():
     if app is None:
         app = QApplication([])
     app.setApplicationName("SENTINEL")
-    app.setApplicationVersion("0.5.0")
+    app.setApplicationVersion("0.6.0")
     app.setOrganizationName("SENTINEL Project")
     yield app
 

@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-MAX_RULE_BYTES = 256 * 1024
+from sentinel.modules.detection.windows_common import registry_path, registry_value
+
+MAX_RULE_BYTES = 2 << 20
 MAX_RULES = 20_000
 LEVELS = {"informational": "info", "low": "low", "medium": "medium", "high": "high", "critical": "critical"}
 
@@ -57,13 +59,13 @@ _CHANNELS = {
     "security-mitigations": "security-mitigations/", "openssh": "openssh/", "driver-framework": "driverframeworks",
     "appxdeployment-server": "appxdeploymentserver/", "shell-core": "shell-core/", "ldap": "ldap-client/",
 }
-_WINDOWS_LOGS = ("security", "system", "application", "windows powershell", "setup", "microsoft-windows-")
+WINDOWS_LOGS = ("security", "system", "application", "windows powershell", "setup", "microsoft-windows-")
 # Other names for what Sysmon and Sigma call Image, and so on, by event ID.
 _DEFENDER = {"signature": "threat name", "filename": "path"}
-_ALIASES = {
+ALIASES = {
     "4688": {"image": "newprocessname", "parentimage": "parentprocessname", "user": "subjectusername"},
     "4663": {"image": "processname", "filename": "objectname", "user": "subjectusername"},
-    "4657": {"image": "processname", "details": "newvalue", "user": "subjectusername"},
+    "4657": {"image": "processname", "user": "subjectusername"},
     "22": {"query": "queryname"},
     **{number: _DEFENDER for number in ("1006", "1007", "1008", "1116", "1117", "1118", "1119")},
 }
@@ -90,15 +92,17 @@ class Record:
         self.channel = (self.fields.get("channel") or channel).lower()
         self.event_id = event_id or self.fields.get("eventid", "")
         self.web = request is not None
-        self.windows = platform == "windows" or self.channel.startswith(_WINDOWS_LOGS)
+        self.windows = platform == "windows" or self.channel.startswith(WINDOWS_LOGS)
         self.fields.setdefault("eventid", self.event_id)
         self.fields.setdefault("channel", self.channel)
-        for alias, name in _ALIASES.get(self.event_id, {}).items():
+        for alias, name in ALIASES.get(self.event_id, {}).items():
             if name in self.fields:
                 self.fields.setdefault(alias, self.fields[name])
         if self.event_id == "4657":
-            key = re.sub(r"^\\registry\\(machine|user)", lambda m: "HKLM" if m[1].lower() == "machine" else "HKU", self.fields.get("objectname", ""), flags=re.I)
-            self.fields.setdefault("targetobject", f"{key}\\{self.fields.get('objectvaluename', '')}")
+            f = self.fields
+            f.setdefault("targetobject", registry_path(f.get("objectname", ""), f.get("objectvaluename", "")))
+            if "newvalue" in f:
+                f["details"] = registry_value(f["newvalue"], f.get("newvaluetype", ""))
         if request is not None:
             uri = request["uri"] or ""
             self.fields.update({
@@ -139,6 +143,7 @@ class SigmaRule:
     logsource: dict[str, str] = field(hash=False)
     matches: Predicate = field(hash=False, repr=False)
     needs: Optional[Needs] = field(default=None, hash=False, repr=False)
+    plan: list = field(default_factory=lambda: ["maybe"], hash=False, repr=False)
 
     @property
     def looks_in(self) -> str:
@@ -200,9 +205,19 @@ def _base64_offsets(data: bytes) -> list[str]:
     ]
 
 
-def _needing(test: Predicate, needs: Optional[Needs]) -> Predicate:
-    test.needs = needs  # type: ignore[attr-defined]
+def _known(test: Predicate, plan: list, needs: Optional[Needs] = None) -> Predicate:
+    """Note what a test needs, and what it does in a form that the Rust module can read."""
+    test.plan, test.needs = plan, needs  # type: ignore[attr-defined]
     return test
+
+
+def plan_of(test: Predicate) -> list:
+    """Return a test as nested lists.  "maybe" is for what only Python can tell."""
+    return getattr(test, "plan", ["maybe"])
+
+
+def _joined(how: str, tests: list) -> list:
+    return [how, *map(plan_of, tests)]
 
 
 def _needs(test: Predicate) -> Optional[Needs]:
@@ -244,7 +259,8 @@ def _last_part_of(value: Any, how: str) -> Optional[str]:
     return text.rpartition("\\")[2] if how == "equals" or "\\" in text else None
 
 
-def _string_test(value: str, how: str, cased: bool) -> Callable[[str], bool]:
+def _string_test(value: str, how: str, cased: bool) -> tuple[Callable[[str], bool], list]:
+    """Return a test for a text, and the same as a plan."""
     pattern, wild = _to_regex(value if cased else value.lower())
     if wild:
         from_start, to_end = how in ("startswith", "equals"), how in ("endswith", "equals")
@@ -253,15 +269,15 @@ def _string_test(value: str, how: str, cased: bool) -> Callable[[str], bool]:
         while pattern.endswith(".*"):
             pattern, to_end = pattern[:-2], False
         compiled = re.compile(("\\A" if from_start else "") + pattern + ("\\Z" if to_end else ""), re.DOTALL)
-        return lambda text: compiled.search(text) is not None
+        return lambda text: compiled.search(text) is not None, ["regex", compiled.pattern, "s"]
     plain = _plain(value if cased else value.lower())
     if how == "contains":
-        return lambda text: plain in text
+        return lambda text: plain in text, [how, plain]
     if how == "startswith":
-        return lambda text: text.startswith(plain)
+        return lambda text: text.startswith(plain), [how, plain]
     if how == "endswith":
-        return lambda text: text.endswith(plain)
-    return lambda text: text == plain
+        return lambda text: text.endswith(plain), [how, plain]
+    return lambda text: text == plain, ["equals", plain]
 
 
 def _compile_field(key: str, values: Any) -> Predicate:
@@ -294,7 +310,7 @@ def _compile_field(key: str, values: Any) -> Predicate:
             encoded = [w for v in encoded for w in _windash(str(v))]
         elif modifier == "exists":
             wanted = bool(items[0])
-            return lambda r: (name in r.fields) is wanted
+            return _known(lambda r: (name in r.fields) is wanted, ["exists", name, wanted])
         elif modifier == "cidr":
             try:
                 networks = [ipaddress.ip_network(str(v), strict=False) for v in items]
@@ -316,16 +332,21 @@ def _compile_field(key: str, values: Any) -> Predicate:
         return lambda r: any(o in r.fields and name in r.fields and compare(r.lower(name), r.lower(o)) for o in others)
 
     tests: list[Callable[[str], bool]] = []
+    plans: list[list] = []
     for value in encoded:
         if value is None or value == "":
             tests.append(lambda text: not text)
+            plans.append(["equals", ""])
         elif is_regex:
             try:
                 tests.append(lambda text, c=re.compile(str(value), regex_flags): c.search(text) is not None)
             except re.error as exc:
                 raise SigmaError(f"invalid regular expression: {exc}") from None
+            plans.append(["regex", str(value), "".join(letter for letter, flag in (("i", re.I), ("m", re.M), ("s", re.S)) if regex_flags & flag)])
         else:
-            tests.append(_string_test(str(value), how if name else "contains", cased))
+            string_test, plan = _string_test(str(value), how if name else "contains", cased)
+            tests.append(string_test)
+            plans.append(plan)
     exact = cased or is_regex
     if not name:  # words to find anywhere in the event
         read = (lambda r: r.text) if exact else (lambda r: r.lower_text)
@@ -337,16 +358,17 @@ def _compile_field(key: str, values: Any) -> Predicate:
     if name and not is_regex and not need_all:
         parts = [_last_part_of(v, how) for v in encoded]
         needs = None if None in parts else {name: frozenset(parts)}
+    whole_plan = ["field", name, exact, need_all, plans]
     if len(tests) == 1:
         only = tests[0]
-        return _needing(lambda r: only(read(r)), needs)
+        return _known(lambda r: only(read(r)), whole_plan, needs)
     combine = all if need_all else any
 
     def test(record: Record) -> bool:
         text = read(record)
         return combine(t(text) for t in tests)
 
-    return _needing(test, needs)
+    return _known(test, whole_plan, needs)
 
 
 def _in_networks(value: str, networks: list) -> bool:
@@ -373,12 +395,12 @@ def _compile_selection(selection: Any) -> Predicate:
         if not selection:
             raise SigmaError("a search is empty")
         tests = [_compile_field(k, v) for k, v in selection.items()]
-        return tests[0] if len(tests) == 1 else _needing(lambda r: all(t(r) for t in tests), _all_of(tests))
+        return tests[0] if len(tests) == 1 else _known(lambda r: all(t(r) for t in tests), _joined("and", tests), _all_of(tests))
     if isinstance(selection, list):
         if not selection:
             raise SigmaError("a search is empty")
         options = [_compile_selection(s) if isinstance(s, (dict, list)) else _compile_field("", s) for s in selection]
-        return _needing(lambda r: any(o(r) for o in options), _one_of(options))
+        return _known(lambda r: any(o(r) for o in options), _joined("or", options), _one_of(options))
     return _compile_field("", selection)
 
 
@@ -403,20 +425,20 @@ def _compile_condition(text: str, selections: dict[str, Predicate]) -> Predicate
         while peek() == "or":
             take()
             parts.append(conjunction())
-        return parts[0] if len(parts) == 1 else _needing(lambda r: any(p(r) for p in parts), _one_of(parts))
+        return parts[0] if len(parts) == 1 else _known(lambda r: any(p(r) for p in parts), _joined("or", parts), _one_of(parts))
 
     def conjunction() -> Predicate:
         parts = [term()]
         while peek() == "and":
             take()
             parts.append(term())
-        return parts[0] if len(parts) == 1 else _needing(lambda r: all(p(r) for p in parts), _all_of(parts))
+        return parts[0] if len(parts) == 1 else _known(lambda r: all(p(r) for p in parts), _joined("and", parts), _all_of(parts))
 
     def term() -> Predicate:
         token = take()
         if token.lower() == "not":
             inner = term()
-            return lambda r: not inner(r)
+            return _known(lambda r: not inner(r), _joined("not", [inner]))
         if token == "(":
             inner = expression()
             if take() != ")":
@@ -430,11 +452,13 @@ def _compile_condition(text: str, selections: dict[str, Predicate]) -> Predicate
             if not chosen:
                 raise SigmaError(f"the condition names an unknown search '{name}'")
             if token.lower() == "all":
-                return _needing(lambda r: all(p(r) for p in chosen), _all_of(chosen))
+                return _known(lambda r: all(p(r) for p in chosen), _joined("and", chosen), _all_of(chosen))
             needed = int(token) if token.isdigit() else 1
             if needed < 1:
-                return lambda r: True
-            return _needing(lambda r: sum(1 for p in chosen if p(r)) >= needed if needed > 1 else any(p(r) for p in chosen), _one_of(chosen))
+                return _known(lambda r: True, ["and"])
+            if needed == 1:
+                return _known(lambda r: any(p(r) for p in chosen), _joined("or", chosen), _one_of(chosen))
+            return _known(lambda r: sum(1 for p in chosen if p(r)) >= needed, ["count", needed, *map(plan_of, chosen)], _one_of(chosen))
         if token not in selections:
             raise SigmaError(f"the condition names an unknown search '{token}'")
         return selections[token]
@@ -480,6 +504,7 @@ def compile_rule(document: Any) -> SigmaRule:
         logsource=source,
         matches=compiled[0] if len(compiled) == 1 else lambda r: any(c(r) for c in compiled),
         needs=_one_of(compiled),
+        plan=_joined("or", compiled),
     )
 
 
@@ -489,6 +514,9 @@ def read_rule_files(path: Path) -> Iterator[tuple[str, Any]]:
 
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     for name, text in _rule_texts(path):
+        if len(text) > MAX_RULE_BYTES:
+            yield name, SigmaError("the file is too large")
+            continue
         try:
             documents = [d for d in yaml.load_all(text, Loader=loader) if d is not None]
         except (yaml.YAMLError, ValueError, RecursionError) as exc:
@@ -503,13 +531,13 @@ def _rule_texts(path: Path) -> Iterator[tuple[str, bytes]]:
         files = sorted(p for p in path.rglob("*") if p.suffix.lower() in (".yml", ".yaml") and p.is_file())
         for file in files[:MAX_RULES]:
             with file.open("rb") as f:
-                yield str(file.relative_to(path)), f.read(MAX_RULE_BYTES)
+                yield str(file.relative_to(path)), f.read(MAX_RULE_BYTES + 1)
     elif zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             names = [n for n in archive.namelist() if n.lower().endswith((".yml", ".yaml"))]
             for name in names[:MAX_RULES]:
                 with archive.open(name) as f:  # read in memory; nothing is unpacked to disk
-                    yield name, f.read(MAX_RULE_BYTES)
+                    yield name, f.read(MAX_RULE_BYTES + 1)
     else:
         with path.open("rb") as f:
-            yield path.name, f.read(MAX_RULE_BYTES)
+            yield path.name, f.read(MAX_RULE_BYTES + 1)

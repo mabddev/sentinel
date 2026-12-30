@@ -18,6 +18,7 @@ class Advice:
 
 
 # Values from logs are written by attackers too, so only harmless characters may enter a command.
+_INSIDE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")]
 _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}")
 
 _STEPS = {
@@ -114,7 +115,7 @@ def advice_for(finding: Mapping[str, Any]) -> list[dict[str, str]]:
             continue
         safe = "{user}" not in step.windows + step.linux or _NAME_RE.fullmatch(values["user"])
         text = step.text.format(**values)
-        if name == "block" and ip and ip.is_private:
+        if name == "block" and ip and any(ip in network for network in _INSIDE if network.version == ip.version):
             text += " It is inside your network, so find that device first: it may be a victim too."
         steps.append({"text": text, "windows": step.windows.format(**values) if safe else "", "linux": step.linux.format(**values) if safe else ""})
     return steps

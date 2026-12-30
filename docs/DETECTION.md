@@ -7,13 +7,13 @@
 | Recordings flagged | Any severity | Medium or higher | High or critical |
 |---|---|---|---|
 | **121 held back while SENTINEL's rules were written** | | | |
-| SENTINEL, built-in rules | 61% | 60% | 47% |
-| **SENTINEL with community rules** | **88%** | **84%** | **71%** |
+| SENTINEL, built-in rules | 69% | 66% | 52% |
+| **SENTINEL with community rules** | **89%** | **86%** | **73%** |
 | Hayabusa | 87% | 83% | 64% |
 | Chainsaw | 79% | 78% | 60% |
 | **All 279** | | | |
-| SENTINEL, built-in rules | 76% | 75% | 61% |
-| **SENTINEL with community rules** | **92%** | **89%** | **77%** |
+| SENTINEL, built-in rules | 84% | 82% | 66% |
+| **SENTINEL with community rules** | **94%** | **92%** | **79%** |
 | Hayabusa | 84% | 79% | 60% |
 | Chainsaw | 76% | 73% | 57% |
 
@@ -31,11 +31,11 @@ The logs of three clean computers, from [evtx-baseline](https://github.com/Nextr
 
 | Clean computer | Events read by SENTINEL | SENTINEL with community rules | Hayabusa | Chainsaw |
 |---|---|---|---|---|
-| Windows 7 | 130,028 | 12 (11) | 25 (7) | 7 (2) |
+| Windows 7 | 130,028 | 12 (12) | 25 (7) | 7 (2) |
 | Windows Server 2022 | 242,133 | 6 (6) | 7 (4) | 7 (5) |
-| Windows 10 | 784,156 | 19 (13) | 43 (7) | 292 (8) |
+| Windows 10 | 784,156 | 20 (19) | 43 (7) | 292 (8) |
 
-SENTINEL joins repeated events into one finding, which keeps its number low, so compare the numbers in brackets too. Several of its findings are real changes that happen to be harmless here, such as a cleared log or a new administrator. It also reports medium and low findings, 224 on these three computers together; filter by severity to start with the serious ones.
+SENTINEL joins repeated events into one finding, which keeps its number low, so compare the numbers in brackets too. Several of its findings are real changes that happen to be harmless here, such as a cleared log or a new administrator. It also reports medium and low findings, 230 on these three computers together; filter by severity to start with the serious ones.
 
 These computers record little of what Sysmon can show, so expect more false alarms where Sysmon is installed. SENTINEL's own rules were adjusted after looking at these logs.
 
@@ -45,17 +45,17 @@ How many of the 279 recordings SENTINEL flags. This includes the ones used to wr
 
 | Type | Recordings | Built-in rules | With community rules |
 |---|---|---|---|
-| Privilege escalation | 66 | 54 | 66 |
-| Lateral movement | 47 | 35 | 40 |
-| Credential access | 39 | 30 | 37 |
-| Defense evasion | 36 | 25 | 32 |
-| Execution | 34 | 28 | 32 |
-| Persistence | 22 | 14 | 20 |
-| Discovery | 11 | 6 | 8 |
+| Privilege escalation | 66 | 60 | 66 |
+| Lateral movement | 47 | 37 | 41 |
+| Credential access | 39 | 31 | 38 |
+| Defense evasion | 36 | 30 | 33 |
+| Execution | 34 | 30 | 32 |
+| Persistence | 22 | 16 | 21 |
+| Discovery | 11 | 10 | 11 |
 | Command and control | 7 | 5 | 5 |
-| Malware and other | 17 | 14 | 16 |
+| Malware and other | 17 | 15 | 16 |
 
-The weakest types are discovery, command and control, and lateral movement.
+The weakest types are command and control, and lateral movement.
 
 ## What it misses
 

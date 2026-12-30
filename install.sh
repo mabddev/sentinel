@@ -239,6 +239,16 @@ else
     fi
 fi
 
+# The fast log reader is a ready-made file of the same release. Without it, logs are read with Python, which is slower.
+VERSION="$("$VENV_PYTHON" -c 'import sentinel; print(sentinel.__version__)')"
+READER_URL="https://github.com/mabddev/sentinel/releases/expanded_assets/v$VERSION"
+if "$VENV_PYTHON" -m pip install --quiet --upgrade --no-index --find-links "$READER_URL" "sentinel-reader==$VERSION" >/dev/null 2>&1 ||
+    { command -v uv >/dev/null 2>&1 && uv pip install --python "$VENV_PYTHON" --no-index --find-links "$READER_URL" "sentinel-reader==$VERSION" >/dev/null 2>&1; }; then
+    say "Added the fast log reader."
+else
+    say "No fast log reader for this version or system. SENTINEL reads logs with Python instead."
+fi
+
 # Create a wrapper launcher (safe even if VENV_DIR contains spaces).
 cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env sh

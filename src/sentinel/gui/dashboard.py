@@ -40,6 +40,7 @@ class Dashboard(QWidget):
     demo_requested = Signal()
     watch_requested = Signal()
     check_requested = Signal()
+    summary_requested = Signal()  # the last check in plain words
     folder_requested = Signal()  # check a folder for malware
     cancel_requested = Signal()
     clean_requested = Signal()  # remember the last check as the clean state
@@ -110,6 +111,7 @@ class Dashboard(QWidget):
         for key, label, signal, tip in (
             ("cancel", "Cancel", self.cancel_requested, "Stop the check."),
             ("findings", "Show findings", None, "Open the Detections page."),
+            ("explain", "In plain words", self.summary_requested, "Sums up what the check found and what to do first."),
             ("clean", "Remember as clean", self.clean_requested, "Later checks then report what has changed since now. Use it only when you trust this computer."),
             ("folder", "Check a folder for malware…", self.folder_requested, "Checks every program, script, and document in a folder, such as a USB drive."),
         ):
@@ -188,7 +190,7 @@ class Dashboard(QWidget):
         """Say how the check of this computer went."""
         self.check_label.setText(text)
         self.check_btn.setEnabled(not busy)
-        for key, shown in (("cancel", busy), ("findings", found and not busy), ("clean", can_remember and not busy), ("folder", not busy)):
+        for key, shown in (("cancel", busy), ("findings", found and not busy), ("explain", found and not busy), ("clean", can_remember and not busy), ("folder", not busy)):
             self.check_buttons[key].setVisible(shown)
 
     def _hide_guide(self) -> None:

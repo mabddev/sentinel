@@ -376,13 +376,35 @@ class AIAssistantPanel(QWidget):
             self.prompt_edit.setPlainText(self.template_combo.currentData())
             self.template_combo.setCurrentIndex(0)
 
-    def prepare_prompt(self, prompt: str, reference: str = "") -> None:
-        """Fill in a prompt from another page.  Nothing is sent yet."""
-        self.prompt_edit.setPlainText(prompt)
-        self.evidence_refs_edit.setText(reference)
-        self.consent_cb.setChecked(False)
-        self.response_edit.appendPlainText("Review the prompt, tick the consent box, then choose Ask AI.\n")
-        self.tabs.setCurrentIndex(0)
+    # ------------------------------------------------------------------ #
+    # Used by other pages
+    # ------------------------------------------------------------------ #
+    @property
+    def ready(self) -> bool:
+        """Tell whether the chosen provider has what it needs."""
+        provider = self._current_provider()
+        return bool(provider and provider.config and provider.config.model and (not provider.config.api_key_env or get_key(provider.config.api_key_env)))
+
+    @property
+    def provider_name(self) -> str:
+        provider = self._current_provider()
+        return provider.name if provider else ""
+
+    @property
+    def needs_consent(self) -> bool:
+        provider = self._current_provider()
+        return provider is None or provider.requires_consent()
+
+    def ask_once(self, prompt: str) -> str:
+        """Send one text, after the user agreed, and return the job that waits for the answer.  Addresses and names are hidden."""
+        return self._job_manager.submit(self._current_provider().generate, prompt, consent=True, redact=self._redactor)
+
+    def answer_of(self, response: AIResponse) -> str:
+        """Return the answer with the real addresses and names in it."""
+        return self._redactor.restore(response.text.removeprefix(HYPOTHESIS_PREFIX).strip())
+
+    def show_setup(self) -> None:
+        self.tabs.setCurrentIndex(1)
 
     def _check_availability(self) -> None:
         provider = self._current_provider()

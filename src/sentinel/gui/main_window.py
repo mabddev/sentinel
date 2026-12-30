@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from sentinel import __version__
 from sentinel.core.config import AppSettings
-from sentinel.core.database import default_db_path, init_database
+from sentinel.core.database import default_db_path, get_connection, init_database
 from sentinel.core.errors import explain_error
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
@@ -46,13 +46,17 @@ from sentinel.gui.investigations_panel import InvestigationsPanel
 from sentinel.gui.logs.log_viewer import LogViewer
 from sentinel.gui.monitor_panel import MonitorPanel
 from sentinel.gui.network_panel import NetworkPanel
+from sentinel.gui.plain_dialog import PlainWordsDialog
 from sentinel.gui.search_widgets import SearchPage
 from sentinel.gui.settings import SettingsPanel
 from sentinel.gui.theme import apply_theme
 from sentinel.gui.threat_intel_panel import ThreatIntelPanel
 from sentinel.gui.ui_state import UiState, pack, unpack
 from sentinel.modules.detection import DetectionService
+from sentinel.modules.correlation.report_data import load_findings
+from sentinel.modules.correlation.story import build_stories
 from sentinel.modules.host.check import CheckResult, check_computer, remember_clean, scan_folder
+from sentinel.modules.plain import explain_check, search_from_reply, search_prompt, summary_prompt
 from sentinel.modules.network.pcap_parser import PcapParser
 
 log = get_logger(__name__)
@@ -141,6 +145,7 @@ class MainWindow(QMainWindow):
         self._last_alert = ""
         self._check_job: Optional[str] = None
         self._last_check: Optional[CheckResult] = None
+        self._last_result: Optional[CheckResult] = None  # also of a folder
         self._to_open: list[Path] = []
         self._opened_many = False
         self.job_manager = job_manager or JobManager(
@@ -224,6 +229,7 @@ class MainWindow(QMainWindow):
         self.find_box.returnPressed.connect(lambda: self.search_page.open_row(max(0, self.search_page.table.currentRow())))
         for searches in (self.detections_panel.saved_searches, self.log_viewer.saved_searches):
             searches.use_store(self._ui)
+            searches.ai_requested.connect(self._ask_for_search)
 
         # Wire cross-panel updates (on-demand, zero polling)
         self.dashboard.navigate_requested.connect(self.sidebar.set_current_key)
@@ -267,7 +273,9 @@ class MainWindow(QMainWindow):
         self.monitor_panel.alerts_raised.connect(self._notify)
         self.monitor_panel.finding_requested.connect(self.show_finding)
         self.investigations_panel.finding_requested.connect(self.show_finding)
-        self.detections_panel.explain_requested.connect(self._open_explanation)
+        self.detections_panel.explain_requested.connect(self.explain)
+        self.investigations_panel.explain_requested.connect(self.explain)
+        self.dashboard.summary_requested.connect(self._explain_check)
         self.settings_panel.settings_changed.connect(self._on_settings_changed)
 
         # Status bar
@@ -479,6 +487,7 @@ class MainWindow(QMainWindow):
         if job != self._check_job or not isinstance(result, CheckResult):
             return
         self._check_job = None
+        self._last_result = result
         whole = bool(result.files) or not (result.snapshot and result.snapshot.name == "malware scan.json") and result.snapshot is not None
         if whole:
             self._last_check = result
@@ -560,9 +569,36 @@ class MainWindow(QMainWindow):
         self.activateWindow()
         self.show_finding(self._last_alert)
 
-    def _open_explanation(self, prompt: str, reference: str) -> None:
-        self.ai_panel.prepare_prompt(prompt, reference)
+    def explain(self, title: str, text: str, prompt: str) -> None:
+        """Show a text in plain words, which an AI model can write again."""
+        dialog = PlainWordsDialog(self.ai_panel, title, text, prompt, parent=self)
+        dialog.setup_requested.connect(self._set_up_ai)
+        dialog.open()
+
+    def _ask_for_search(self, box: QLineEdit, question: str, fields: tuple) -> None:
+        """Let an AI model turn a question into a search for one of the filter boxes."""
+        dialog = PlainWordsDialog(self.ai_panel, "Write a search with AI", question, search_prompt(question, fields),
+                                  answer=lambda reply: search_from_reply(reply, fields), parent=self)
+        dialog.setup_requested.connect(self._set_up_ai)
+        dialog.used.connect(box.setText)
+        dialog.open()
+
+    def _set_up_ai(self) -> None:
+        self.ai_panel.show_setup()
         self.sidebar.set_current_key("ai")
+
+    def _explain_check(self) -> None:
+        """Sum up the last check of this computer, or of a folder."""
+        check = self._last_result
+        if check is None:
+            return
+        found = check.findings
+        with get_connection(self.detection.db_path) as conn:
+            ids = {f.get("finding_id") for f in found}
+            now = {f.finding_id: f for f in load_findings(conn, limit=5000) if f.finding_id in ids}
+        stories = build_stories(now.values())
+        text = explain_check([now[f["finding_id"]].to_dict() if f.get("finding_id") in now else f for f in found], stories, check.checked() if check.events else f"Checked {check.items:,} file(s).")
+        self.explain("The check in plain words", text, summary_prompt(text, "a check of one computer"))
 
     def _on_settings_changed(self) -> None:
         apply_theme(self._config.settings.theme)

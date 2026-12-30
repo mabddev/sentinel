@@ -25,6 +25,8 @@ pip install -e ".[dev]"
 QT_QPA_PLATFORM=offscreen pytest -v
 ```
 
+The fast log reader in `reader` needs [Rust](https://rustup.rs). `pip install ./reader` builds it, and `tests/unit/test_reader.py` checks that it gives the same results as the Python readers. Set `SENTINEL_PYTHON_READER=1` to switch it off. A new built-in rule for a busy Windows event must also be listed in `_NEEDED` in `windows_rules.py`.
+
 ## Pull requests
 - Keep changes focused and add unit tests for new behavior or bug fixes.
 - Use synthetic or redacted fixtures in `tests/fixtures/` — never commit real logs, captures, databases, or secrets.
