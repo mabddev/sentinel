@@ -2,7 +2,7 @@
 
 All notable changes to SENTINEL are documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-31
 
 ### Added
 - **Check this computer** looks for signs of an attack in programs, autostart entries, connections, accounts, protection settings, and the logs of the last 7 days, on Windows and Linux, including web server logs and web shells. Remember a clean state, and later checks report what has changed. `sentinel --check-computer` does the same without a window.
