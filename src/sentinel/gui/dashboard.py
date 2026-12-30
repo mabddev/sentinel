@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
@@ -28,20 +28,29 @@ log = get_logger(__name__)
 _COUNTED = ("evidence", "events", "findings", "pcap_captures", "ioc_matches", "tor_matches")
 
 
+_GUIDE = (("story", "Read what happened"), ("review", "Confirm or dismiss findings"), ("report", "Export a report"))
+
+
 class Dashboard(QWidget):
     """Overview of the stored evidence and findings."""
 
+    guide_requested = Signal(str)  # step of the first investigation
     navigate_requested = Signal(str)
     open_requested = Signal()  # choose logs or captures to open
     demo_requested = Signal()
     watch_requested = Signal()
+    check_requested = Signal()
+    folder_requested = Signal()  # check a folder for malware
+    cancel_requested = Signal()
+    clean_requested = Signal()  # remember the last check as the clean state
     address_chosen = Signal(str)
     finding_requested = Signal(str)  # finding ID
 
-    def __init__(self, db_path: Optional[Path] = None, parent: QWidget | None = None):
+    def __init__(self, db_path: Optional[Path] = None, parent: QWidget | None = None, *, ui: Optional[dict] = None):
         super().__init__(parent)
         self._db_path = db_path
         self._top: list[str] = []
+        self._ui = ui if ui is not None else {}
         self._setup_ui()
         self.refresh()
 
@@ -50,8 +59,12 @@ class Dashboard(QWidget):
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(14)
         header = PageHeader("Dashboard", "Open logs and packet captures to find attacks. You can also drop files anywhere on this window.")
+        self.check_btn = QPushButton("Check this computer")
+        self.check_btn.setObjectName("primaryButton")
+        self.check_btn.setToolTip("Looks for signs of an attack in the programs, settings, and logs of this computer. Nothing is changed.")
+        self.check_btn.clicked.connect(self.check_requested)
+        header.add_action(self.check_btn)
         self.open_btn = QPushButton("Open files…")
-        self.open_btn.setObjectName("primaryButton")
         self.open_btn.setToolTip("Open logs or packet captures (Ctrl+O)")
         self.open_btn.clicked.connect(self.open_requested)
         header.add_action(self.open_btn)
@@ -72,6 +85,7 @@ class Dashboard(QWidget):
         grid = QGridLayout(self.start_box)
         grid.setColumnStretch(1, 1)
         for row, (label, signal, note) in enumerate((
+            ("Check this computer", self.check_requested, "Is this computer hacked? Looks at its programs, settings, downloads, and the logs of the last 7 days."),
             ("Open files…", self.open_requested, "Windows event logs, Linux and web server logs, JSON, CSV, or packet captures."),
             ("Try the demo", self.demo_requested, "Loads a made-up attack, so you can see what SENTINEL does. You can remove it later."),
             ("Watch this computer", self.watch_requested, "Checks this computer's logs as they are written and alerts you."),
@@ -83,6 +97,46 @@ class Dashboard(QWidget):
             grid.addWidget(button, row, 0)
             grid.addWidget(text, row, 1)
         page.addWidget(self.start_box)
+
+        # --- The check of this computer -------------------------------- #
+        self.check_box = QGroupBox("Check of this computer")
+        check = QVBoxLayout(self.check_box)
+        self.check_label = QLabel("")
+        self.check_label.setWordWrap(True)
+        self.check_label.setTextFormat(Qt.TextFormat.PlainText)
+        check.addWidget(self.check_label)
+        row = QHBoxLayout()
+        self.check_buttons: dict[str, QPushButton] = {}
+        for key, label, signal, tip in (
+            ("cancel", "Cancel", self.cancel_requested, "Stop the check."),
+            ("findings", "Show findings", None, "Open the Detections page."),
+            ("clean", "Remember as clean", self.clean_requested, "Later checks then report what has changed since now. Use it only when you trust this computer."),
+            ("folder", "Check a folder for malware…", self.folder_requested, "Checks every program, script, and document in a folder, such as a USB drive."),
+        ):
+            button = QPushButton(label)
+            button.setToolTip(tip)
+            button.clicked.connect(signal or (lambda _checked=False: self.navigate_requested.emit("detections")))
+            self.check_buttons[key] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        check.addLayout(row)
+        page.addWidget(self.check_box)
+        self.show_check("Not done yet. It changes nothing and takes a minute or two. Hashes of unknown programs are compared with a public malware list; you can switch that off in Settings.")
+
+        # --- What to do after that, until it is done or hidden -------- #
+        self.guide_box = QGroupBox("Your first investigation")
+        steps = QHBoxLayout(self.guide_box)
+        self.guide_buttons: dict[str, QPushButton] = {}
+        for key, label in _GUIDE:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _checked=False, k=key: self.guide_requested.emit(k))
+            self.guide_buttons[key] = button
+            steps.addWidget(button)
+        steps.addStretch(1)
+        hide = QPushButton("Hide")
+        hide.clicked.connect(self._hide_guide)
+        steps.addWidget(hide)
+        page.addWidget(self.guide_box)
 
         tiles = QHBoxLayout()
         tiles.setSpacing(10)
@@ -130,6 +184,30 @@ class Dashboard(QWidget):
         page.addWidget(self.charts)
         page.addStretch(1)
 
+    def show_check(self, text: str, *, busy: bool = False, found: bool = False, can_remember: bool = False) -> None:
+        """Say how the check of this computer went."""
+        self.check_label.setText(text)
+        self.check_btn.setEnabled(not busy)
+        for key, shown in (("cancel", busy), ("findings", found and not busy), ("clean", can_remember and not busy), ("folder", not busy)):
+            self.check_buttons[key].setVisible(shown)
+
+    def _hide_guide(self) -> None:
+        self._ui["guide_hidden"] = True
+        self.guide_box.hide()
+
+    def guide_done(self, key: str) -> None:
+        """Tick a step of the first investigation."""
+        done = self._ui.setdefault("guide_done", [])
+        if key not in done:
+            done.append(key)
+            self._show_guide(True)
+
+    def _show_guide(self, has_evidence: bool) -> None:
+        done = self._ui.get("guide_done", [])
+        for number, (key, label) in enumerate(_GUIDE, 1):
+            self.guide_buttons[key].setText(f"✓ {label}" if key in done else f"{number}. {label}")
+        self.guide_box.setVisible(has_evidence and not self._ui.get("guide_hidden") and len(done) < len(_GUIDE))
+
     def set_db_path(self, db_path: Path) -> None:
         self._db_path = db_path
         self.refresh()
@@ -167,6 +245,7 @@ class Dashboard(QWidget):
 
         has_evidence = bool(counts["evidence"] or counts["pcap_captures"] or counts["findings"])
         self.start_box.setVisible(not has_evidence)
+        self._show_guide(has_evidence)
         self.attention_box.setVisible(has_evidence)
         self.charts.setVisible(bool(times))
         self.tile_evidence.set_value(f"{counts['evidence']:,}")

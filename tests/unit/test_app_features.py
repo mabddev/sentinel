@@ -13,7 +13,6 @@ import pytest
 from sentinel.core import session_keys
 from sentinel.core.config import ConfigService
 from sentinel.core.database import get_connection, init_database
-from sentinel.modules.adapters.custom_adapter import CustomAdapter, split_arguments, validate_definition
 from sentinel.modules.ai.openai_provider import endpoint_problem
 from sentinel.modules.ai.registry import build_default_registry as build_ai_registry
 from sentinel.modules.correlation.reports import ReportExporter
@@ -44,10 +43,6 @@ class Reply(io.BytesIO):
         ("gemini", "/v1beta/models/gemini-3.6-flash:generateContent", "X-goog-api-key",
          {"candidates": [{"content": {"parts": [{"text": "hm", "thought": True}, {"text": "hello"}]}}]}),
         ("anthropic", "/v1/messages", "X-api-key", {"stop_reason": "end_turn", "content": [{"type": "text", "text": "hello"}]}),
-        ("groq", "/openai/v1/chat/completions", "Authorization", {"choices": [{"message": {"content": "hello"}}]}),
-        ("mistral", "/v1/chat/completions", "Authorization", {"choices": [{"message": {"content": "hello"}}]}),
-        ("deepseek", "/chat/completions", "Authorization", {"choices": [{"message": {"content": "hello"}}]}),
-        ("openrouter", "/api/v1/chat/completions", "Authorization", {"choices": [{"message": {"content": "hello"}}]}),
     ],
 )
 def test_hosted_provider_request(provider_id, url_part, header, reply):
@@ -77,6 +72,31 @@ def test_hosted_provider_problems_are_reported():
     assert "check the API key" in error and "bad key" in error
 
 
+def test_the_user_can_add_a_provider(qapp, tmp_path):
+    from sentinel.gui.ai_panel import AIAssistantPanel
+
+    config = ConfigService(tmp_path / "settings.json")
+    config.settings.ai_options = {"groq": {"base_url": "https://api.groq.com/openai/v1", "model": "m"}}  # saved by version 0.4.0
+    panel = AIAssistantPanel(config=config)
+    assert panel.provider_combo.findText("Groq") >= 0 and panel.provider_combo.findText("Mistral AI") < 0
+    panel.add_provider("Example", "https://api.example.com/v1", "EXAMPLE_KEY")
+    panel.model_combo.setEditText("big")
+    panel._apply_config()
+    again = AIAssistantPanel(config=config)
+    provider = again._current_provider()
+    assert (provider.name, provider.config.model, provider.config.api_key_env) == ("Example", "big", "EXAMPLE_KEY")
+    session_keys.set_key("EXAMPLE_KEY", "k-9")
+    with patch(URLOPEN, return_value=Reply({"choices": [{"message": {"content": "hello"}}]})) as urlopen:
+        assert provider.generate("hi", consent=True).text.endswith("hello")
+    assert urlopen.call_args[0][0].full_url == "https://api.example.com/v1/chat/completions"
+    assert not provider.is_local_only()
+    again.base_url_edit.setText("http://localhost:1234/v1")
+    again._apply_config()
+    assert provider.is_local_only()
+    again._remove_provider()
+    assert again.provider_combo.findText("Example") < 0 and "openai" in again._current_provider().provider_id
+
+
 def test_endpoint_rules():
     assert endpoint_problem("https://api.example.com", local_only=False) is None
     assert endpoint_problem("http://localhost:1234/v1", local_only=True) is None
@@ -101,14 +121,13 @@ def test_settings_round_trip_and_bad_values(tmp_path):
     path = tmp_path / "settings.json"
     config = ConfigService(path)
     config.settings.recent_files = ["a.log"]
-    config.settings.tool_options = {"nmap": {"timeout": 9}}
     config.save()
     loaded = ConfigService(path)
     loaded.load()
-    assert loaded.settings.recent_files == ["a.log"] and loaded.settings.tool_options["nmap"]["timeout"] == 9
-    path.write_text(json.dumps({"custom_tools": "oops", "theme": "dark", "unknown": 1}), encoding="utf-8")
+    assert loaded.settings.recent_files == ["a.log"]
+    path.write_text(json.dumps({"recent_files": "oops", "theme": "dark", "unknown": 1}), encoding="utf-8")
     loaded.load()
-    assert loaded.settings.custom_tools == [] and loaded.settings.theme == "dark"
+    assert loaded.settings.recent_files == [] and loaded.settings.theme == "dark"
 
 
 def test_session_key_is_not_in_the_environment(monkeypatch):
@@ -144,74 +163,6 @@ def test_virustotal_many_with_url_and_unknown(tmp_path):
 def test_hash_file(tmp_path):
     (tmp_path / "f").write_bytes(b"abc")
     assert hash_file(tmp_path / "f").startswith("ba7816bf")
-
-
-# --- Custom tools ---------------------------------------------------- #
-def test_custom_tool_runs_without_adding_arguments(tmp_path):
-    script = tmp_path / "echo.py"
-    script.write_text("import sys\nfor a in sys.argv[1:]: print('ARG', a)\n", encoding="utf-8")
-    tool = CustomAdapter({
-        "name": "Echo", "executable": sys.executable, "arguments": f'"{script}" --name={{word}} {{file}}', "pattern": "ARG",
-    })
-    config = {"word": "two words; rm -rf", "file": str(script), "authorized": True, "extra_args": ["-v"]}
-    assert tool.validate_config(config) == []
-    result = tool.run(config, timeout=30)
-    assert [f["observed_data"]["line"] for f in result.findings] == [
-        "ARG --name=two words; rm -rf", f"ARG {script}", "ARG -v",
-    ]
-    assert tool.validate_config({**config, "file": "missing"})
-    assert tool.validate_config({**config, "authorized": False})
-
-
-def test_custom_tool_definitions():
-    assert split_arguments(r'-f "C:\a b\c" x') == ["-f", r"C:\a b\c", "x"]
-    assert validate_definition({"name": "", "executable": "x", "arguments": '"', "pattern": "("})
-    option = CustomAdapter({"name": "T", "executable": "x", "arguments": "{target}"})
-    assert option.validate_config({"target": "--evil", "authorized": True})
-
-
-def test_tool_center_options_presets_custom_and_findings(qtbot, tmp_path):
-    from sentinel.gui.tool_center_panel import ToolCenterPanel
-    from sentinel.modules.adapters.registry import get_cached_registry
-
-    db = tmp_path / "s.db"
-    init_database(db)
-    config = ConfigService(tmp_path / "settings.json")
-    panel = ToolCenterPanel(config=config, db_path=db)
-    qtbot.addWidget(panel)
-    try:
-        panel.select_tool("nmap")
-        panel._set_widget(panel._field_widgets["target"], "192.0.2.1")
-        panel.save_preset("lab")
-        panel.extra_edit.setText("--reason")
-        panel.timeout_spin.setValue(120)
-        panel.save_options()
-        assert "--reason" in panel.cmd_preview.text()
-        panel.select_tool("yara")
-        panel.select_tool("nmap")
-        assert panel._form_values()["target"] == "192.0.2.1" and panel.timeout_spin.value() == 120
-
-        script = tmp_path / "t.py"
-        script.write_text("print('ALERT one')\nprint('fine')\n", encoding="utf-8")
-        panel.save_custom_tool({
-            "name": "Mine", "executable": sys.executable, "arguments": f'"{script}"', "pattern": "ALERT", "severity": "high",
-        })
-        assert panel._adapter.display_name == "Mine"
-        panel.auth_cb.setChecked(True)
-        panel.start_run(panel._build_config())
-        qtbot.waitUntil(lambda: not panel.current_task, timeout=15000)
-        assert panel.findings_table.rowCount() == 1 and "fine" in panel.raw_out.toPlainText()
-        assert panel.save_findings() == 1 and panel.save_findings() == 1
-        with get_connection(db) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0] == 1
-        panel.export_result(tmp_path / "out.json")
-        assert json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["findings"]
-        saved = ConfigService(tmp_path / "settings.json")
-        saved.load()
-        assert saved.settings.custom_tools[0]["name"] == "Mine"
-        assert saved.settings.tool_presets["nmap"]["lab"]["target"] == "192.0.2.1"
-    finally:
-        get_cached_registry().remove("custom:Mine")
 
 
 # --- Detections page ------------------------------------------------- #

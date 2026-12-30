@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -28,15 +31,24 @@ from PySide6.QtWidgets import (
 )
 
 from sentinel.core.database import get_connection
+from sentinel.core.errors import explain_error
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
+from sentinel.core import query
+from sentinel.core.query import FINDING_FIELDS, around, parse
 from sentinel.gui.rule_dialogs import CustomRuleDialog, ExceptionDialog, FindingDialog
+from sentinel.gui.search_widgets import SavedSearches, search_help
 from sentinel.gui.theme import make_mono_font
-from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader, make_table, severity_item
+from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table, severity_item
 from sentinel.models.finding import Finding
+from sentinel.modules.correlation.navigator import navigator_layer
+from sentinel.modules.correlation.report_data import load_findings
 from sentinel.modules.detection import ALL_RULES, DetectionService
+from sentinel.modules.detection.coverage import MISSED
+from sentinel.modules.detection.decode import decoded_parts
 from sentinel.modules.detection.demo import write_demo_evidence
+from sentinel.modules.detection.response import advice_text
 from sentinel.modules.detection.rulebook import EXCEPTION_FIELDS, CustomRule, ExceptionEntry, ImportResult
 from sentinel.modules.detection.service import STATUSES, save_finding
 from sentinel.modules.logs.importer import LogImporter
@@ -49,7 +61,7 @@ _LEVELS = ("critical", "high", "medium", "low", "info")
 _COLUMNS = ("Severity", "Finding", "ATT&CK", "Source IP", "Time (UTC)", "File", "Status")
 _EXPORT_FIELDS = (
     "severity", "confidence", "title", "explanation", "interpretation", "timestamp",
-    "source_file", "record_reference", "detection_rule", "status",
+    "source_file", "record_reference", "detection_rule", "status", "note",
 )
 
 
@@ -66,6 +78,8 @@ class DetectionsPanel(QWidget):
     evidence_changed = Signal()  # logs or captures were added or removed
     capture_requested = Signal(object)  # Path of a capture to open
     lookup_requested = Signal(str)  # indicator to look up online
+    REMEMBERED = ("severity_combo", "status_combo", "search")
+    events_requested = Signal(str)  # a search for the Log Analyzer
     explain_requested = Signal(str, str)  # AI prompt, finding ID
 
     def __init__(self, service: DetectionService, job_manager: Optional[JobManager] = None, parent=None):
@@ -100,6 +114,10 @@ class DetectionsPanel(QWidget):
         self.scan_btn = QPushButton("Scan all evidence")
         self.scan_btn.setObjectName("primaryButton")
         self.scan_btn.clicked.connect(self.scan)
+        self.add_btn = QPushButton("Add finding…")
+        self.add_btn.setToolTip("Record something you noticed yourself.")
+        self.add_btn.clicked.connect(self._add_finding)
+        header.add_action(self.add_btn)
         header.add_action(self.demo_btn)
         header.add_action(self.scan_btn)
         root.addWidget(header)
@@ -110,17 +128,17 @@ class DetectionsPanel(QWidget):
         )
         root.addWidget(self.banner)
 
-        tiles = QHBoxLayout()
-        tiles.setSpacing(10)
-        self.tiles = {level: MetricTile(level.capitalize(), "0") for level in _LEVELS[:4]}
-        for tile in self.tiles.values():
-            tiles.addWidget(tile)
-        root.addLayout(tiles)
-
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_findings_tab(), "Findings")
         self.techniques_table = make_table(["Technique", "Name", "Findings", "Highest severity"], stretch=1)
-        self.tabs.addTab(self.techniques_table, "ATT&&CK techniques")
+        techniques_tab = QWidget()
+        techniques_layout = QVBoxLayout(techniques_tab)
+        techniques_layout.setContentsMargins(8, 8, 8, 8)
+        techniques_layout.addWidget(self.techniques_table)
+        self.missed_btn = QPushButton("What SENTINEL can miss…")
+        self.missed_btn.clicked.connect(self._show_missed)
+        techniques_layout.addWidget(self.missed_btn, alignment=Qt.AlignLeft)
+        self.tabs.addTab(techniques_tab, "ATT&&CK techniques")
         self.techniques_table.setToolTip("Double-click a technique to see its findings.")
         self.techniques_table.cellDoubleClicked.connect(self._show_technique)
         self.rules_tab = QSplitter(Qt.Orientation.Vertical)
@@ -139,13 +157,15 @@ class DetectionsPanel(QWidget):
 
         bar = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter by address, title, technique, or file…")
+        self.search.setPlaceholderText("Filter, for example: ip:203.0.113.66 -scan after:2026-01-15")
+        self.search.setToolTip(search_help(FINDING_FIELDS))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
         self.severity_combo = QComboBox()
         self.severity_combo.addItem("All severities", "")
         for level in _LEVELS:
             self.severity_combo.addItem(level.capitalize(), level)
+        self.severity_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.severity_combo.currentIndexChanged.connect(self._apply_filter)
         self.status_combo = QComboBox()
         self.status_combo.addItem("Open", "open")
@@ -157,6 +177,8 @@ class DetectionsPanel(QWidget):
         bar.addWidget(self.search, stretch=1)
         bar.addWidget(self.severity_combo)
         bar.addWidget(self.status_combo)
+        self.saved_searches = SavedSearches(self.search, "findings", ("technique:T1110", "severity:critical", "status:confirmed", "-dns"))
+        bar.addWidget(self.saved_searches)
         layout.addLayout(bar)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -168,8 +190,9 @@ class DetectionsPanel(QWidget):
         self.detail.setFont(make_mono_font())
         self.detail.setPlaceholderText("Select a finding to see the evidence and what it may mean.")
         splitter.addWidget(self.detail)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([300, 300])
         layout.addWidget(splitter, stretch=1)
 
         actions = QHBoxLayout()
@@ -181,21 +204,32 @@ class DetectionsPanel(QWidget):
         for label, handler, tip in (
             ("Confirm", lambda: self._set_status("confirmed"), "Mark as a real problem."),
             ("Dismiss", lambda: self._set_status("dismissed"), "Hide it; later scans keep it hidden."),
-            ("Ignore…", lambda: self._add_exception(self.current_finding()), "Leave out findings like this one."),
-            ("Look up address", self._request_lookup, "Find out who the address or domain in this finding belongs to."),
-            ("Explain with AI", self._request_explanation, "Prepare a prompt. Nothing is sent yet."),
+            ("Note…", self._edit_note, "Write down what you found out. It is part of the report."),
         ):
             button = QPushButton(label)
             button.setToolTip(tip)
             button.clicked.connect(lambda _checked=False, h=handler: h())
             self.action_buttons.append(button)
             actions.addWidget(button)
-        self.add_btn = QPushButton("Add finding…")
-        self.add_btn.setToolTip("Record something you noticed yourself.")
-        self.add_btn.clicked.connect(self._add_finding)
-        actions.addWidget(self.add_btn)
-        self.export_btn = QPushButton("Export CSV…")
-        self.export_btn.clicked.connect(self._export_dialog)
+        self.more_btn = QPushButton("More")
+        more = QMenu(self.more_btn)
+        for label, handler in (
+            ("Copy next steps", self._copy_steps),
+            ("Show the events around it", self._show_events),
+            ("Look up address online", self._request_lookup),
+            ("Explain with AI…", self._request_explanation),
+            ("Ignore findings like this…", lambda: self._add_exception(self.current_finding())),
+        ):
+            more.addAction(label, handler)
+        self.more_btn.setMenu(more)
+        self.action_buttons.append(self.more_btn)
+        actions.addWidget(self.more_btn)
+        self.export_btn = QPushButton("Export")
+        exports = QMenu(self.export_btn)
+        exports.setToolTipsVisible(True)
+        exports.addAction("Findings shown (CSV)…", self._export_dialog)
+        exports.addAction("Layer for the ATT&&CK Navigator (JSON)…", self._export_layer_dialog)
+        self.export_btn.setMenu(exports)
         actions.addWidget(self.export_btn)
         layout.addLayout(actions)
         return tab
@@ -220,8 +254,8 @@ class DetectionsPanel(QWidget):
         self.edit_rule_btn.clicked.connect(self._edit_selected_rule)
         self.remove_rule_btn = QPushButton("Remove")
         self.remove_rule_btn.clicked.connect(self._remove_rules)
-        self.download_rules_btn = QPushButton("Download Sigma rules")
-        self.download_rules_btn.setToolTip("Adds over 1,000 free rules of the Sigma project. Finds more attacks; scans take longer.")
+        self.download_rules_btn = QPushButton("Download community rules")
+        self.download_rules_btn.setToolTip("Adds thousands of free rules of the Sigma and Hayabusa projects. Finds more attacks; scans take longer.")
         self.download_rules_btn.clicked.connect(self.download_sigma)
         for button in (self.new_rule_btn, self.download_rules_btn, self.import_rules_btn):
             bar.addWidget(button)
@@ -334,8 +368,8 @@ class DetectionsPanel(QWidget):
             self.import_sigma(Path(path))
 
     def download_sigma(self) -> Optional[str]:
-        """Get the core Sigma rules from the internet in the background."""
-        return self._start(lambda cancel=None: self._service.rulebook.download_sigma(cancel=cancel), "Downloading Sigma rules…")
+        """Get the rules of the Sigma and Hayabusa projects in the background."""
+        return self._start(lambda cancel=None: self._service.rulebook.download_sigma(cancel=cancel), "Downloading community rules…")
 
     def import_sigma(self, path: Path) -> Optional[str]:
         """Import rules from a file, folder, or ZIP archive in the background."""
@@ -367,8 +401,8 @@ class DetectionsPanel(QWidget):
             self.banner.set_notice("Could not read findings from the database.", kind="danger")
         open_rows = [r for r in self._rows if r["status"] != "dismissed"]
         counts = Counter(r["severity"] for r in open_rows)
-        for level, tile in self.tiles.items():
-            tile.set_value(counts[level])
+        for index, level in enumerate(_LEVELS, 1):
+            self.severity_combo.setItemText(index, f"{level.capitalize()} ({counts[level]})")
 
         techniques: dict[str, list[dict]] = {}
         for row in open_rows:
@@ -389,7 +423,7 @@ class DetectionsPanel(QWidget):
 
     def _apply_filter(self) -> None:
         selected = self.current_finding()
-        text = self.search.text().strip().lower()
+        terms = parse(self.search.text(), FINDING_FIELDS)
         severity, status = self.severity_combo.currentData(), self.status_combo.currentData()
 
         def matches(row: dict) -> bool:
@@ -399,8 +433,16 @@ class DetectionsPanel(QWidget):
                 return False
             if status not in ("", "open") and row["status"] != status:
                 return False
-            haystack = f"{row['title']} {row['source_file']} {row['explanation']} {json.dumps(row['observed_data'])}"
-            return not text or text in haystack.lower()
+            if not terms:
+                return True
+            seen = row["observed_data"]
+            haystack = f"{row['title']} {row['source_file']} {row['explanation']} {row['note']} {json.dumps(seen, ensure_ascii=False, default=str)}"
+            fields = {
+                "severity": row["severity"], "status": row["status"], "note": row["note"], "rule": row["detection_rule"],
+                "file": Path(row["source_file"] or "").name, "technique": seen.get("mitre_technique"), "user": seen.get("username"),
+                "host": seen.get("hostname"), "ip": f"{seen.get('source_ip') or ''} {seen.get('destination_ip') or ''}",
+            }
+            return query.matches(terms, haystack.lower(), fields, row["timestamp"])
 
         self._visible = [r for r in self._rows if matches(r)]
         self.table.blockSignals(True)
@@ -479,20 +521,25 @@ class DetectionsPanel(QWidget):
             return
         data = {k: v for k, v in finding["observed_data"].items() if v not in (None, "", [], {})}
         technique = f"{data.pop('mitre_technique', '')} {data.pop('mitre_name', '')}".strip()
-        lines = [
-            finding["title"],
-            "",
-            finding["explanation"] or "",
-            "",
+        lines = [finding["title"], "", finding["explanation"] or "", ""]
+        if finding["note"]:
+            lines += [f"Your note: {finding['note']}", ""]
+        lines += [
             f"What it may mean: {finding['interpretation'] or '-'}",
+            "",
+            "What to do next (check each command before you run it):",
+            advice_text(finding),
+            "",
             f"ATT&CK technique:  {technique or '-'}",
             f"Severity:          {finding['severity']} (confidence: {finding['confidence']})",
             f"Rule:              {finding['detection_rule'] or '-'}",
             f"Evidence:          {finding['source_file'] or '-'} {finding['record_reference'] or ''}",
             "",
-            "Observed:",
-            json.dumps(data, indent=2, default=str),
         ]
+        hidden = decoded_parts(json.dumps(data, ensure_ascii=False, default=str))
+        if hidden:
+            lines += ["Hidden in Base64:", *hidden, ""]
+        lines += ["Observed:", json.dumps(data, indent=2, ensure_ascii=False, default=str)]
         self.detail.setPlainText("\n".join(lines))
 
     # ------------------------------------------------------------------ #
@@ -504,6 +551,39 @@ class DetectionsPanel(QWidget):
             self._service.set_status(finding["finding_id"], status)
             self.refresh()
             self.data_changed.emit()
+
+    def _edit_note(self) -> None:
+        finding = self.current_finding()
+        if finding:
+            text, accepted = QInputDialog.getMultiLineText(self, "Note", finding["title"], finding["note"])
+            if accepted:
+                self.set_note(finding["finding_id"], text)
+
+    def set_note(self, finding_id: str, text: str) -> None:
+        self._service.set_note(finding_id, text)
+        self.refresh()
+        self.data_changed.emit()
+
+    def _copy_steps(self) -> None:
+        finding = self.current_finding()
+        if finding:
+            QGuiApplication.clipboard().setText(advice_text(finding))
+            self.banner.set_notice("The next steps are on the clipboard. Check each command before you run it.", kind="ok")
+
+    def _show_events(self) -> None:
+        finding = self.current_finding()
+        if not finding:
+            return
+        seen, words = finding["observed_data"], []
+        if seen.get("source_ip"):
+            words.append(f"ip:{seen['source_ip']}")
+        elif seen.get("username"):
+            words.append(f'user:"{seen["username"]}"')
+        words += around(finding["timestamp"], minutes=30)
+        self.events_requested.emit(" ".join(words))
+
+    def _show_missed(self) -> None:
+        QMessageBox.information(self, "What SENTINEL can miss", "\n\n".join(f"{title}: {text}" for title, text in MISSED))
 
     def _request_lookup(self) -> None:
         finding = self.current_finding()
@@ -537,7 +617,22 @@ class DetectionsPanel(QWidget):
             self.export_csv(Path(path))
             self.banner.set_notice(f"Exported {len(self._visible)} findings to {path}.", kind="ok")
         except OSError as exc:
-            self.banner.set_notice(f"Export failed: {exc}", kind="danger")
+            self.banner.set_notice(f"The export failed. {explain_error(exc)}", kind="danger")
+
+    def _export_layer_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export layer", "sentinel-attack-layer.json", "JSON files (*.json)")
+        if not path:
+            return
+        try:
+            self.export_layer(Path(path))
+            self.banner.set_notice(f"Saved to {path}. Open it at mitre-attack.github.io/attack-navigator with Open Existing Layer.", kind="ok")
+        except OSError as exc:
+            self.banner.set_notice(f"The export failed. {explain_error(exc)}", kind="danger")
+
+    def export_layer(self, path: Path) -> None:
+        """Write the techniques found as a layer for MITRE's ATT&CK Navigator."""
+        with get_connection(self._service.db_path) as conn:
+            path.write_text(json.dumps(navigator_layer(load_findings(conn, limit=100_000)), indent=2), encoding="utf-8")
 
     def export_csv(self, path: Path) -> None:
         """Write the findings currently shown to ``path``."""
@@ -557,6 +652,10 @@ class DetectionsPanel(QWidget):
     @property
     def demo_dir(self) -> Path:
         return self._service.db_path.parent / "demo-evidence"
+
+    @property
+    def any_reviewed(self) -> bool:
+        return any(r["status"] != "new" for r in self._rows)
 
     def _has_demo(self) -> bool:
         prefix = str(self.demo_dir)

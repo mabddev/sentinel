@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -29,8 +30,10 @@ from sentinel.core.database import get_connection
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import sha256_file
+from sentinel.core.query import matches, parse
 from sentinel.gui.widgets import MetricTile, NoticeBanner, PageHeader
 from sentinel.modules.detection.service import DetectionService, scan_note
+from sentinel.modules.evidence import record
 from sentinel.modules.network.pcap_parser import PcapParseResult, PcapParser
 
 log = get_logger(__name__)
@@ -59,6 +62,7 @@ class NetworkPanel(QWidget):
         self._job_manager = job_manager or JobManager(max_concurrent=2, parent=self)
         self._parser = PcapParser()
         self._active_job_id: Optional[str] = None
+        self._saved_ids: list[int] = []
         self._job_manager.job_completed.connect(self._on_job_completed)
         self._job_manager.job_failed.connect(self._on_job_failed)
         self._job_manager.job_cancelled.connect(self._on_job_cancelled)
@@ -100,7 +104,14 @@ class NetworkPanel(QWidget):
             metrics.addWidget(tile)
         root.addLayout(metrics)
 
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by address, port, protocol, or name, for example: 10.0.0.5 dns -google")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_filter)
+        root.addWidget(self.search)
+
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(lambda _index: self._apply_filter())
 
         # Conversations
         self.conv_table = self._make_table(
@@ -120,6 +131,8 @@ class NetworkPanel(QWidget):
 
         # Saved captures
         self.saved_table = self._make_table(["File", "Packets", "Start", "End", "SHA-256", "Imported", "Diagnostics"])
+        self.saved_table.setToolTip("Double-click a capture to see its conversations and DNS names again.")
+        self.saved_table.cellDoubleClicked.connect(lambda row, _column: self.show_saved(self._saved_ids[row]))
         self.tabs.addTab(self.saved_table, "Saved captures")
 
         root.addWidget(self.tabs, stretch=1)
@@ -134,6 +147,32 @@ class NetworkPanel(QWidget):
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.horizontalHeader().setStretchLastSection(True)
         return table
+
+    def _apply_filter(self) -> None:
+        """Hide the rows of the current table that do not match."""
+        table = self.tabs.currentWidget()
+        terms = parse(self.search.text(), ())
+        for r in range(table.rowCount()):
+            text = " ".join(item.text() for c in range(table.columnCount()) if (item := table.item(r, c))).lower()
+            table.setRowHidden(r, not matches(terms, text, {}, table.item(r, 0).text() if table in (self.web_table, self.pkt_table) else None))
+
+    def show_saved(self, capture_id: int, text: str = "", *, names: bool = False) -> None:
+        """Show what was stored about an earlier capture, without reading the file again."""
+        with get_connection(self._db_path) as conn:
+            capture = conn.execute("SELECT * FROM pcap_captures WHERE id = ?", (capture_id,)).fetchone()
+            if capture is None:
+                return
+            talks = conn.execute("SELECT * FROM conversations WHERE capture_id = ?", (capture_id,)).fetchall()
+            queries = conn.execute("SELECT * FROM dns_queries WHERE capture_id = ?", (capture_id,)).fetchall()
+        result = PcapParseResult(packet_count=capture["packet_count"])
+        result.conversations = {number: dict(row) for number, row in enumerate(talks)}
+        result.dns_queries = [dict(row) for row in queries]
+        result.addresses = {row[key] for row in talks for key in ("src_ip", "dst_ip") if row[key]}
+        self._display_result(result)
+        self.banner.set_notice(f"{Path(capture['file_path']).name}: open the file again to see its web requests and packets too.", kind="info")
+        self.tabs.setCurrentWidget(self.web_table if names else self.conv_table)
+        self.search.setText(text)
+        self._apply_filter()
 
     def set_db_path(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
@@ -195,6 +234,7 @@ class NetworkPanel(QWidget):
 
         file_path, file_hash, file_size, result, note = payload
         self._display_result(result)
+        self._apply_filter()
         self._persist_capture(file_path, file_hash, file_size, result)
         self._load_saved_captures()
 
@@ -214,7 +254,7 @@ class NetworkPanel(QWidget):
         self._active_job_id = None
         self.open_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.banner.set_notice(f"The capture could not be read: {error}", kind="danger")
+        self.banner.set_notice(f"The capture could not be read. {error}", kind="danger")
         self.finished.emit()
 
     def _on_job_cancelled(self, job_id: str) -> None:
@@ -305,6 +345,7 @@ class NetworkPanel(QWidget):
                         ),
                     )
                     cap_id = cur.lastrowid
+                    record(conn, "File opened", f"{file_path} (SHA-256 {file_hash}, {result.packet_count} packets)")
                     for c in result.conversations.values():
                         conn.execute(
                             """
@@ -357,13 +398,14 @@ class NetworkPanel(QWidget):
             with get_connection(self._db_path) as conn:
                 rows = conn.execute(
                     """
-                    SELECT file_path, packet_count, capture_start, capture_end,
+                    SELECT id, file_path, packet_count, capture_start, capture_end,
                            file_hash, import_time, diagnostics
                     FROM pcap_captures
                     ORDER BY id DESC
                     LIMIT 200
                     """
                 ).fetchall()
+            self._saved_ids = [row["id"] for row in rows]
             self.saved_table.setRowCount(len(rows))
             for r, row in enumerate(rows):
                 vals = [

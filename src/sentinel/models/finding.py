@@ -33,6 +33,7 @@ class Finding:
     rule_version: Optional[str] = None
     timestamp: Optional[str] = None
     status: str = "new"  # new | reviewed | dismissed | confirmed
+    note: str = ""  # the analyst's own words
     source_ip: Optional[str] = None
     username: Optional[str] = None
     hostname: Optional[str] = None
@@ -55,6 +56,7 @@ class Finding:
             "rule_version": self.rule_version,
             "timestamp": self.timestamp,
             "status": self.status,
+            "note": self.note,
             "source_ip": self.source_ip,
             "username": self.username,
             "hostname": self.hostname,

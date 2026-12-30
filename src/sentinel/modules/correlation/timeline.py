@@ -27,7 +27,7 @@ class TimelineEntry:
     type: str  # "event" | "finding" | "correlation"
     title: str
     description: str
-    source: str  # module or parser name
+    source: str  # program or module name
     reference_id: Optional[str] = None  # event id, finding id, or cluster id
     platform: Optional[str] = None
     severity: Optional[str] = None
@@ -50,7 +50,7 @@ class InvestigationTimeline:
                     type="event",
                     title=event.event_type or "Unknown event",
                     description=event.message or "",
-                    source=event.parser_name or "unknown",
+                    source=event.source or event.parser_name or "unknown",
                     reference_id=None,
                     platform=event.platform,
                     severity=event.severity,
@@ -64,7 +64,7 @@ class InvestigationTimeline:
                     type="event",
                     title=" ".join(filter(None, (event.event_type or "Event", event.event_id))),
                     description=event.message or "",
-                    source=event.parser_name or "unknown",
+                    source=event.source or event.parser_name or "unknown",
                     reference_id=f"event:{event.source_file}:{event.line_number or 0}",
                     platform=event.platform,
                     severity=event.severity,

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -34,8 +36,12 @@ from PySide6.QtWidgets import (
 from sentinel.core.database import get_connection
 from sentinel.core.job_manager import JobManager
 from sentinel.core.logging import get_logger
+from sentinel.core.query import EVENT_FIELDS, around, event_condition, matches, parse
+from sentinel.gui.search_widgets import SavedSearches, search_help
 from sentinel.gui.theme import make_mono_font
-from sentinel.gui.widgets import NoticeBanner, PageHeader
+from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table
+from sentinel.modules.detection.decode import decoded_parts
+from sentinel.modules.detection.logins import login_summary
 from sentinel.modules.detection.service import DetectionService, scan_note
 from sentinel.modules.logs.importer import LogImporter
 from sentinel.modules.logs.preset import build_default_registry
@@ -43,7 +49,7 @@ from sentinel.modules.logs.preset import build_default_registry
 log = get_logger(__name__)
 
 COLUMNS = [
-    ("timestamp", "Timestamp"),
+    ("timestamp", "Time"),
     ("platform", "Platform"),
     ("source", "Source"),
     ("event_type", "Type"),
@@ -55,7 +61,27 @@ COLUMNS = [
     ("message", "Message"),
 ]
 
+_INTRO = (
+    "Reads Windows event logs (.evtx, .xml), syslog, the systemd journal, audit and login records, web server logs, JSON, CSV, and plain text, also compressed. "
+    "Files are never changed."
+)
 PAGE = 5000  # rows shown at a time
+_SEARCHED = [key for key, _label in COLUMNS] + ["destination_ip"]
+
+
+def event_searches(record: dict, current: str = "") -> list[tuple[str, str]]:
+    """Return ``(label, search)`` for the things in an event that can be searched for."""
+    found = []
+    for field, column, label in (("ip", "source_ip", "address"), ("user", "username", "user"), ("host", "hostname", "computer"), ("id", "event_id", "event ID")):
+        value = str(record.get(column) or "").replace('"', "")
+        if value:
+            term = f'{field}:"{value}"' if " " in value else f"{field}:{value}"
+            found.append((f"Only {label} {value}", term))
+            found.append((f"Leave out {label} {value}", f"{current} -{term}".strip()))
+    close = around(record.get("timestamp"), minutes=5)
+    if close:
+        found.append(("What happened 5 minutes before and after", " ".join(close)))
+    return found
 _EVENTS = """
     SELECT timestamp, platform, source, event_type, event_id, severity, source_ip, destination_ip, username,
            hostname, message, raw_event, source_specific, id
@@ -82,7 +108,8 @@ class EventTableModel(QAbstractTableModel):
         row = self._rows[index.row()]
         col = COLUMNS[index.column()][0]
         if role == Qt.ItemDataRole.DisplayRole:
-            return row.get(col)
+            value = row.get(col)
+            return str(value)[:19].replace("T", " ") if col == "timestamp" and value else value
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
@@ -109,6 +136,8 @@ class LogViewer(QWidget):
     finished = Signal()  # an import ended, whatever the outcome
     findings_requested = Signal()
 
+    REMEMBERED = ("search",)
+
     def __init__(
         self,
         db_path,
@@ -125,6 +154,8 @@ class LogViewer(QWidget):
         self._all_rows: list[dict] = []
         self._import_job_id: Optional[str] = None
         self._search_job_id: Optional[str] = None
+        self._logins_job_id: Optional[str] = None
+        self._logins_old = True  # the list has to be made again
         self._evidence_ids: list[int] = []
         self._total = 0
         self._search_timer = QTimer(self)
@@ -162,15 +193,15 @@ class LogViewer(QWidget):
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.refresh)
 
+        self.cancel_btn.hide()  # shown while a file is being read
+        self.refresh_btn.hide()  # F5 does the same
+        header.add_action(self.cancel_btn)
         header.add_action(self.parser_combo)
         header.add_action(self.import_btn)
-        header.add_action(self.cancel_btn)
-        header.add_action(self.refresh_btn)
         layout.addWidget(header)
 
         self.banner = NoticeBanner(
-            "Reads Windows event logs (.evtx, .xml), syslog, web server logs, JSON, CSV, and plain text, also as .gz. "
-            "Files are never changed.",
+            _INTRO,
             kind="info",
         )
         layout.addWidget(self.banner)
@@ -185,10 +216,13 @@ class LogViewer(QWidget):
 
         toolbar = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter events by IP, username, host, event ID, or message…")
+        self.search.setPlaceholderText('Filter, for example: "failed password" ip:203.0.113.66 -cron after:2026-01-15')
+        self.search.setToolTip(search_help(EVENT_FIELDS))
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search_changed)
-        toolbar.addWidget(QLabel("Filter:"))
         toolbar.addWidget(self.search, stretch=1)
+        self.saved_searches = SavedSearches(self.search, "events", ('"failed password"', "user:root -cron", "id:4625", "severity:error"))
+        toolbar.addWidget(self.saved_searches)
         events_layout.addLayout(toolbar)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -200,19 +234,31 @@ class LogViewer(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_event_menu)
+        self.table.setToolTip("Right-click an event to filter by its address, user, or time.")
         splitter.addWidget(self.table)
 
         self.detail = QTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setFont(make_mono_font())
         self.detail.setPlaceholderText("Select an event to inspect the original record and source-specific fields.")
+        self.detail.hide()  # until an event is selected
         splitter.addWidget(self.detail)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 1)
         events_layout.addWidget(splitter, stretch=1)
 
         self.tabs.addTab(events_tab, "Events")
+
+        # --- Logins tab ---------------------------------------------- #
+        self.logins_table = make_table(["Address", "User", "Failed", "Succeeded", "First (UTC)", "Last (UTC)", "Computers", "Files"], stretch=7)
+        self.logins_table.setToolTip("Double-click a row to see its events.")
+        self.logins_table.cellDoubleClicked.connect(self._show_login_events)
+        self.tabs.addTab(self.logins_table, "Logins")
+        self.tabs.currentChanged.connect(lambda _index: self._load_logins())
 
         # --- Evidence tab -------------------------------------------- #
         evidence_tab = QWidget()
@@ -256,7 +302,7 @@ class LogViewer(QWidget):
             self,
             "Select log evidence file (read-only)",
             "",
-            "Log files (*.log *.txt *.json *.jsonl *.csv *.evtx *.xml *.gz);;All files (*)",
+            "All files (*);;Log files (*.log *.txt *.json *.jsonl *.csv *.evtx *.xml *.gz *.xz *.bz2 *.journal)",
         )
         if not file_path:
             return
@@ -272,6 +318,7 @@ class LogViewer(QWidget):
         """Queue a read-only log import on the background job manager."""
         self.import_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
+        self.cancel_btn.show()
         self.banner.set_notice(f"Importing {file_path.name}…", kind="info")
 
         def _do_import(cancel=None):
@@ -283,11 +330,15 @@ class LogViewer(QWidget):
         return self._import_job_id
 
     def _on_job_completed(self, job_id: str, result) -> None:
+        if job_id == self._logins_job_id:
+            self._logins_job_id = None
+            self._show_logins(result)
+            return
         if job_id == self._search_job_id:
             self._search_job_id = None
             text, rows = result
             if text == self.search.text():
-                self.model.set_rows(rows)
+                self._show_rows(rows)
                 more = f" (the newest {PAGE:,} are shown)" if len(rows) == PAGE else ""
                 self.status.setText(f"{len(rows):,} events match '{text}'{more}.")
             else:
@@ -314,6 +365,7 @@ class LogViewer(QWidget):
         self._import_job_id = None
         self.import_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
+        self.cancel_btn.hide()
 
     def _cancel_import(self) -> None:
         if self._import_job_id:
@@ -340,10 +392,15 @@ class LogViewer(QWidget):
             self.data_changed.emit()
 
     def _on_job_failed(self, job_id: str, error: str) -> None:
+        if job_id == self._search_job_id:
+            self._search_job_id = None
+            self.status.setText(f"The search did not work. {error}")
+        if job_id == self._logins_job_id:
+            self._logins_job_id = None
         if job_id != self._import_job_id:
             return
         self._end_import()
-        self.banner.set_notice(f"The file could not be opened: {error}", kind="danger")
+        self.banner.set_notice(f"The file could not be opened. {error}", kind="danger")
         self.finished.emit()
 
     # ------------------------------------------------------------------ #
@@ -355,10 +412,13 @@ class LogViewer(QWidget):
 
     def refresh(self, *, show_errors: bool = True) -> None:
         """Load events and evidence provenance from SQLite (paginated)."""
+        self._logins_old = True
         try:
             with get_connection(self._db_path) as conn:
                 rows = conn.execute(f"{_EVENTS} ORDER BY timestamp DESC LIMIT {PAGE}").fetchall()
                 self._total = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+                if self._total and self.banner.text() == _INTRO:
+                    self.banner.hide()  # the user knows by now
                 ev_rows = conn.execute(
                     """
                     SELECT id, file_path, parser_name, record_count, status,
@@ -372,11 +432,12 @@ class LogViewer(QWidget):
             self._all_rows = data
             self._apply_filter(self.search.text())
             self._populate_evidence([dict(r) for r in ev_rows])
+            self._load_logins()
             self.status_message.emit(f"{len(data)} events loaded.")
         except Exception:
             log.exception("Failed to load events")
             self._all_rows = []
-            self.model.set_rows([])
+            self._show_rows([])
             self.evidence_table.setRowCount(0)
             self.status.setText("Failed to load events from the database.")
             if show_errors:
@@ -401,31 +462,40 @@ class LogViewer(QWidget):
     def _apply_filter(self, text: str) -> None:
         """Filter cached rows without discarding unloaded matches."""
         if not text:
-            self.model.set_rows(list(self._all_rows))
+            self._show_rows(list(self._all_rows))
             note = f" The newest {PAGE:,} are shown; the filter searches all of them." if self._total > len(self._all_rows) else ""
             self.status.setText(f"{self._total:,} events.{note}")
             return
-        pattern = text.lower()
+        terms = parse(text, EVENT_FIELDS)
         filtered = [
             r for r in self._all_rows
-            if any(pattern in str(r.get(c[0], "") or "").lower() for c in COLUMNS)
+            if matches(
+                terms, " ".join(str(r.get(c) or "") for c in _SEARCHED).lower(),
+                {name: " ".join(str(r.get(c) or "") for c in columns) for name, columns in EVENT_FIELDS.items()}, r["timestamp"],
+            )
         ]
-        self.model.set_rows(filtered)
+        self._show_rows(filtered)
         self.status.setText(f"{len(filtered):,} events match '{text}'.")
         if self._total > len(self._all_rows):
             self.status.setText("Searching all events…")
             self._search_timer.start()
+
+    def _show_rows(self, rows: list[dict]) -> None:
+        """Show events, without the columns that are empty in all of them."""
+        self.model.set_rows(rows)
+        for c, (key, _label) in enumerate(COLUMNS):
+            self.table.setColumnHidden(c, bool(rows) and key != "message" and not any(r.get(key) for r in rows))
 
     def _search_all(self) -> None:
         """Search events that are too many to keep in memory."""
         text, db_path = self.search.text(), self._db_path
         if not text or self._search_job_id:
             return
-        columns = " || ' ' || ".join(f"coalesce({key}, '')" for key, _label in COLUMNS)
+        condition, values = event_condition(text)
 
         def _work():
             with get_connection(db_path) as conn:
-                found = conn.execute(f"{_EVENTS} WHERE instr(lower({columns}), ?) > 0 ORDER BY timestamp DESC LIMIT {PAGE}", (text.lower(),))
+                found = conn.execute(f"{_EVENTS} WHERE {condition} ORDER BY timestamp DESC LIMIT {PAGE}", values)
                 return text, [dict(r) for r in found]
 
         self._search_job_id = self._job_manager.submit(_work)
@@ -434,6 +504,53 @@ class LogViewer(QWidget):
         """Filter the table client-side by search text."""
         self._apply_filter(text)
 
+    def show_events(self, text: str) -> None:
+        """Show the events that match a search."""
+        self.tabs.setCurrentIndex(0)
+        self.search.setText(text)
+
+    def show_file(self, file_path: str) -> None:
+        """Select an imported file."""
+        self.tabs.setCurrentWidget(self.evidence_table.parentWidget())
+        for r in range(self.evidence_table.rowCount()):
+            if self.evidence_table.item(r, 0).text() == file_path:
+                self.evidence_table.selectRow(r)
+                return
+
+    def _show_event_menu(self, position) -> None:
+        record = self.model.row_at(self.table.indexAt(position).row())
+        if record is None:
+            return
+        menu = QMenu(self)
+        for label, text in event_searches(record, self.search.text().strip()):
+            menu.addAction(label.replace("&", "&&"), lambda t=text: self.search.setText(t))
+        menu.addAction("Copy the original record", lambda: QGuiApplication.clipboard().setText(str(record.get("raw_event") or "")))
+        menu.exec(self.table.viewport().mapToGlobal(position))
+
+    # ------------------------------------------------------------------ #
+    # Logins
+    # ------------------------------------------------------------------ #
+    def _load_logins(self) -> None:
+        if self.tabs.currentWidget() is self.logins_table and self._logins_old and self._logins_job_id is None:
+            self._logins_old = False
+            db_path = self._db_path
+            self._logins_job_id = self._job_manager.submit(lambda cancel=None: login_summary(db_path, cancel=cancel))
+
+    def _show_logins(self, rows: list[dict]) -> None:
+        self.logins_table.setRowCount(min(len(rows), PAGE))
+        for r, row in enumerate(rows[:PAGE]):
+            values = [row["ip"], row["user"], row["failed"], row["succeeded"], row["first"], row["last"], row["hosts"], row["files"]]
+            for c, value in enumerate(values):
+                text = str(value or "")[:19].replace("T", " ") if c in (4, 5) else str(value)
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self.logins_table.setItem(r, c, item)
+        self._load_logins()  # more evidence may have arrived meanwhile
+
+    def _show_login_events(self, row: int, _column: int) -> None:
+        # The address is not a field of every login record, so it is searched for in the whole event.
+        self.show_events(" ".join(f'"{self.logins_table.item(row, c).text()}"' for c in (0, 1) if self.logins_table.item(row, c).text() not in ("", "(empty)")))
+
     # ------------------------------------------------------------------ #
     # Selection -> detail
     # ------------------------------------------------------------------ #
@@ -441,12 +558,14 @@ class LogViewer(QWidget):
         indexes = selected.indexes()
         if not indexes:
             self.detail.clear()
+            self.detail.hide()
             return
         row = indexes[0].row()
         record = self.model.row_at(row)
         if record is None:
             return
         self.detail.setPlainText(self._format_detail(record))
+        self.detail.show()
 
     @staticmethod
     def _format_detail(record: dict) -> str:
@@ -464,8 +583,11 @@ class LogViewer(QWidget):
             f"Hostname: {record.get('hostname')}",
             f"Message: {record.get('message')}",
             "",
-            "--- Raw event ---",
         ]
+        hidden = decoded_parts(f"{record.get('message') or ''} {record.get('raw_event') or ''}")
+        if hidden:
+            lines += ["--- Hidden in Base64 ---", *hidden, ""]
+        lines.append("--- Raw event ---")
         try:
             raw = json.loads(record.get("raw_event") or "{}")
             lines.append(json.dumps(raw, indent=2, default=str))

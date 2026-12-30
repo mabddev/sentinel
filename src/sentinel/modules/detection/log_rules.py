@@ -12,11 +12,15 @@ from typing import Any, Iterable, Mapping, Optional, Union
 
 from sentinel.models.finding import Finding
 from sentinel.modules.detection.common import Rule, densest_window, iso, make_finding, threshold
+from sentinel.modules.detection.host_rules import match_snapshot
 from sentinel.modules.detection.patterns import SCANNER_AGENTS, match_command, match_web_attack
 from sentinel.modules.detection.rulebook import RuleSet
+from sentinel.modules.detection.tool_rules import risky_service, suricata_alert
+from sentinel.modules.detection.unusual import LoginHabits, ProgramHabits
 from sentinel.modules.detection.windows_common import Match
 from sentinel.modules.detection.windows_rules import event_severity, match_windows
 from sentinel.modules.logs.parsers import find_timestamp
+from sentinel.modules.logs.parsers.snapshot_parser import SOURCE as SNAPSHOT
 
 FAILURE_WINDOW = 600.0  # seconds
 MAX_TEXT = 8000
@@ -167,6 +171,14 @@ def _login(event: LogEvent) -> Optional[tuple[bool, str, str, int]]:
     return None
 
 
+def login_of(row: Mapping[str, Any]) -> Optional[tuple[bool, str, str, int, Optional[float], str]]:
+    """Return ``(succeeded, ip, user, count, time, host)`` if a stored event is a login attempt."""
+    event = _normalize(row)
+    event.fields.setdefault("event_type", row.get("event_type"))
+    login = _login(event)
+    return (*login, event.time, event.host) if login else None
+
+
 def detect_in_events(
     rows: Iterable[Mapping[str, Any]],
     *,
@@ -210,12 +222,15 @@ class LogDetector:
         self._scanners: dict[tuple, _Group] = defaultdict(_Group)
         self._sudo_failures: dict[str, _Group] = defaultdict(_Group)
         self._root_logins: dict[str, _Group] = defaultdict(_Group)
+        self._alerts: dict[tuple, _Group] = defaultdict(_Group)
+        self._habits = LoginHabits()
+        self._programs = ProgramHabits()
 
-    def _single(self, rule_id: str, event: LogEvent, severity: str, title: str, explanation: str, observed: dict, **kwargs) -> None:
+    def _single(self, rule_id: str, event: LogEvent, severity: str, title: str, explanation: str, observed: dict, confidence: str = "high", **kwargs) -> None:
         self._singles.append(
             make_finding(
                 rule_id, self._scope, [event.row_id if event.line is None else event.line, title],
-                severity=severity, confidence="high", title=title, explanation=explanation,
+                severity=severity, confidence=confidence, title=title, explanation=explanation,
                 observed={"hostname": event.host or None, **observed},
                 timestamp=iso(event.time), record_reference=_reference(event), event_ids=[event.row_id], **kwargs,
             )
@@ -227,10 +242,19 @@ class LogDetector:
         event = _normalize(row)
         event.fields.setdefault("event_type", row.get("event_type"))
 
+        if event.event_id == "4688" or (event.event_id == "1" and "sysmon" in event.source.lower()):
+            path = str(event.fields.get("Image") or event.fields.get("NewProcessName") or "")
+            if why := self._programs.add(event.host, path, event.time):
+                name = path.replace("/", "\\").rpartition("\\")[2]
+                user = str(event.fields.get("User") or event.fields.get("SubjectUserName") or "")
+                self._single("SEN-L030", event, "low", f"{name} ran for the first time", why, {"program": path, "username": user}, confidence="low")
+
         if login := _login(event):
             succeeded, ip, user, count = login
             if succeeded:
                 self._successes.append((ip, user, event))
+                for title, why in self._habits.add(user, ip, event.time):
+                    self._single("SEN-L029", event, "low", title, why, {"source_ip": ip, "username": user}, confidence="low")
                 if user == "root" and ip not in ("127.0.0.1", "::1"):
                     self._root_logins[ip].add(event, sample=event.message)
             else:
@@ -288,6 +312,15 @@ class LogDetector:
             names = sudo.groupdict()
             user = names.get("user") or names.get("u1") or names.get("u2") or "unknown"
             self._sudo_failures[user].add(event, sample=event.message)
+        if alert := suricata_alert(event.fields):
+            self._alerts[(event.ip, row.get("destination_ip") or "", *alert)].add(event)
+        if service := risky_service(event.fields):
+            address, port = row.get("destination_ip") or event.host, event.fields["port"]
+            self._single("SEN-L028", event, "medium", f"{service} is reachable on {address}", f"Nmap found port {port} open.",
+                         {"address": address, "port": port, "program": event.fields.get("program")})
+        if event.source == SNAPSHOT:
+            for match in match_snapshot(event):
+                self._add_windows(event, match)
         self._matcher.add(event, request, _Group)
 
     def _add_windows(self, event: LogEvent, match: Match) -> None:
@@ -394,6 +427,15 @@ class LogDetector:
                     "SEN-L015", [ip], group, "medium", f"Root login from {ip}",
                     f"Root logged in {group.count} time(s) from this address.",
                     {"source_ip": ip, "username": "root", "logins": group.count},
+                )
+            )
+        for (ip, target, signature, severity, technique, category), group in self._alerts.items():
+            findings.append(
+                group_finding(
+                    "SEN-L027", [ip, target, signature], group, severity, f"Suricata: {signature}",
+                    f"{group.count} alert(s) for traffic from {ip or 'unknown'} to {target or 'unknown'}.",
+                    {"source_ip": ip or None, "destination_ip": target or None, "alerts": group.count, "kind": category or None},
+                    confidence="medium", technique=technique,
                 )
             )
         findings += self._matcher.finish(group_finding)

@@ -35,6 +35,11 @@ _CATEGORY_EVENTS: dict[str, list[tuple[str, frozenset]]] = {
     name: [("sysmon", frozenset(ids.split()))] for name, ids in _SYSMON_CATEGORIES.items()
 }
 _CATEGORY_EVENTS["process_creation"].append(("security", frozenset({"4688"})))
+for _name in ("registry_set", "registry_event"):
+    _CATEGORY_EVENTS[_name].append(("security", frozenset({"4657"})))
+_CATEGORY_EVENTS["file_access"] = [("security", frozenset({"4663"}))]
+_CATEGORY_EVENTS["dns"] = [("sysmon", frozenset({"22"})), ("dns-client", frozenset({"3006", "3008", "3020"}))]
+_CATEGORY_EVENTS["antivirus"] = [("windows defender", frozenset({"1006", "1007", "1008", "1116", "1117", "1118", "1119"}))]
 _CATEGORY_EVENTS["ps_module"] = [("powershell", frozenset({"4103"}))]
 _CATEGORY_EVENTS["ps_script"] = [("powershell", frozenset({"4104"}))]
 _CATEGORY_EVENTS["ps_classic_start"] = [("windows powershell", frozenset({"400"}))]
@@ -53,11 +58,21 @@ _CHANNELS = {
     "appxdeployment-server": "appxdeploymentserver/", "shell-core": "shell-core/", "ldap": "ldap-client/",
 }
 _WINDOWS_LOGS = ("security", "system", "application", "windows powershell", "setup", "microsoft-windows-")
-# Security event 4688 uses other names for what Sysmon and Sigma call Image.
-_ALIASES = {"image": "newprocessname", "parentimage": "parentprocessname", "user": "subjectusername"}
+# Other names for what Sysmon and Sigma call Image, and so on, by event ID.
+_DEFENDER = {"signature": "threat name", "filename": "path"}
+_ALIASES = {
+    "4688": {"image": "newprocessname", "parentimage": "parentprocessname", "user": "subjectusername"},
+    "4663": {"image": "processname", "filename": "objectname", "user": "subjectusername"},
+    "4657": {"image": "processname", "details": "newvalue", "user": "subjectusername"},
+    "22": {"query": "queryname"},
+    **{number: _DEFENDER for number in ("1006", "1007", "1008", "1116", "1117", "1118", "1119")},
+}
 _AUDIT_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
 Predicate = Callable[["Record"], bool]
+# Field -> names.  An event can only match if one of the fields ends in one of its names,
+# after the last backslash.  It lets most rules be skipped without trying them.
+Needs = dict[str, frozenset]
 
 
 class SigmaError(ValueError):
@@ -78,9 +93,12 @@ class Record:
         self.windows = platform == "windows" or self.channel.startswith(_WINDOWS_LOGS)
         self.fields.setdefault("eventid", self.event_id)
         self.fields.setdefault("channel", self.channel)
-        if self.event_id == "4688":
-            for alias, name in _ALIASES.items():
-                self.fields.setdefault(alias, self.fields.get(name, ""))
+        for alias, name in _ALIASES.get(self.event_id, {}).items():
+            if name in self.fields:
+                self.fields.setdefault(alias, self.fields[name])
+        if self.event_id == "4657":
+            key = re.sub(r"^\\registry\\(machine|user)", lambda m: "HKLM" if m[1].lower() == "machine" else "HKU", self.fields.get("objectname", ""), flags=re.I)
+            self.fields.setdefault("targetobject", f"{key}\\{self.fields.get('objectvaluename', '')}")
         if request is not None:
             uri = request["uri"] or ""
             self.fields.update({
@@ -92,12 +110,20 @@ class Record:
             for name, value in _AUDIT_RE.findall(text):
                 self.fields.setdefault(name.lower(), value.strip('"'))
         self._lower: dict[str, str] = {}
+        self._last: dict[str, str] = {}
 
     def lower(self, name: str) -> str:
         """Return a field in lower case, remembering it for the next rule."""
         value = self._lower.get(name)
         if value is None:
             value = self._lower[name] = self.fields.get(name, "").lower()
+        return value
+
+    def last_part(self, name: str) -> str:
+        """Return what follows the last backslash of a field, such as the file name in a path."""
+        value = self._last.get(name)
+        if value is None:
+            value = self._last[name] = self.lower(name).rpartition("\\")[2]
         return value
 
 
@@ -112,6 +138,7 @@ class SigmaRule:
     technique: str
     logsource: dict[str, str] = field(hash=False)
     matches: Predicate = field(hash=False, repr=False)
+    needs: Optional[Needs] = field(default=None, hash=False, repr=False)
 
     @property
     def looks_in(self) -> str:
@@ -173,12 +200,60 @@ def _base64_offsets(data: bytes) -> list[str]:
     ]
 
 
+def _needing(test: Predicate, needs: Optional[Needs]) -> Predicate:
+    test.needs = needs  # type: ignore[attr-defined]
+    return test
+
+
+def _needs(test: Predicate) -> Optional[Needs]:
+    return getattr(test, "needs", None)
+
+
+def _one_of(tests: list) -> Optional[Needs]:
+    """Return what an event needs so that at least one of the tests can match."""
+    merged: dict[str, frozenset] = {}
+    for test in tests:
+        needs = _needs(test)
+        if needs is None:
+            return None
+        for name, values in needs.items():
+            merged[name] = merged.get(name, frozenset()) | values
+    return merged
+
+
+def _all_of(tests: list) -> Optional[Needs]:
+    """Return the need that rules out the most events: file names first, then the shortest list."""
+    known = [n for n in map(_needs, tests) if n is not None]
+    return min(known, key=lambda n: (not all("." in v for values in n.values() for v in values), sum(map(len, n.values()))), default=None)
+
+
+def _last_part_of(value: Any, how: str) -> Optional[str]:
+    """Return what the last part of a field must be to match ``value``, or None if that is open."""
+    if value is None or value == "":
+        return ""
+    text = str(value).lower()
+    if how == "equals" and text.startswith("*"):
+        how = "endswith"
+    if how not in ("equals", "endswith"):
+        return None
+    if how == "endswith":
+        text = text.lstrip("*")
+    if _to_regex(text)[1]:
+        return None
+    text = _plain(text)
+    return text.rpartition("\\")[2] if how == "equals" or "\\" in text else None
+
+
 def _string_test(value: str, how: str, cased: bool) -> Callable[[str], bool]:
     pattern, wild = _to_regex(value if cased else value.lower())
     if wild:
-        before, after = ("" if how in ("startswith", "equals") else ".*"), ("" if how in ("endswith", "equals") else ".*")
-        compiled = re.compile(before + pattern + after, re.DOTALL)
-        return lambda text: compiled.fullmatch(text) is not None
+        from_start, to_end = how in ("startswith", "equals"), how in ("endswith", "equals")
+        while pattern.startswith(".*"):
+            pattern, from_start = pattern[2:], False
+        while pattern.endswith(".*"):
+            pattern, to_end = pattern[:-2], False
+        compiled = re.compile(("\\A" if from_start else "") + pattern + ("\\Z" if to_end else ""), re.DOTALL)
+        return lambda text: compiled.search(text) is not None
     plain = _plain(value if cased else value.lower())
     if how == "contains":
         return lambda text: plain in text
@@ -194,13 +269,15 @@ def _compile_field(key: str, values: Any) -> Predicate:
     name, *modifiers = str(key).split("|")
     name = name.strip().lower()
     items = values if isinstance(values, list) else [values]
-    how, cased, need_all, regex_flags, is_regex = "equals", False, False, 0, False
+    how, cased, need_all, regex_flags, is_regex, is_field = "equals", False, False, 0, False, False
     encoded: list[Any] = items
     for modifier in modifiers:
         if modifier in ("contains", "startswith", "endswith"):
             how = modifier
         elif modifier == "all":
             need_all = True
+        elif modifier == "fieldref":
+            is_field = True
         elif modifier == "cased":
             cased = True
         elif modifier == "re":
@@ -233,6 +310,11 @@ def _compile_field(key: str, values: Any) -> Predicate:
         else:
             raise SigmaError(f"the modifier '{modifier}' is not supported")
 
+    if is_field:
+        others = [str(v).lower() for v in items]
+        compare = {"contains": str.__contains__, "startswith": str.startswith, "endswith": str.endswith}.get(how, str.__eq__)
+        return lambda r: any(o in r.fields and name in r.fields and compare(r.lower(name), r.lower(o)) for o in others)
+
     tests: list[Callable[[str], bool]] = []
     for value in encoded:
         if value is None or value == "":
@@ -251,16 +333,20 @@ def _compile_field(key: str, values: Any) -> Predicate:
         read = lambda r: r.fields.get(name, "")  # noqa: E731
     else:
         read = lambda r: r.lower(name)  # noqa: E731
+    needs = None
+    if name and not is_regex and not need_all:
+        parts = [_last_part_of(v, how) for v in encoded]
+        needs = None if None in parts else {name: frozenset(parts)}
     if len(tests) == 1:
         only = tests[0]
-        return lambda r: only(read(r))
+        return _needing(lambda r: only(read(r)), needs)
     combine = all if need_all else any
 
     def test(record: Record) -> bool:
         text = read(record)
         return combine(t(text) for t in tests)
 
-    return test
+    return _needing(test, needs)
 
 
 def _in_networks(value: str, networks: list) -> bool:
@@ -287,12 +373,12 @@ def _compile_selection(selection: Any) -> Predicate:
         if not selection:
             raise SigmaError("a search is empty")
         tests = [_compile_field(k, v) for k, v in selection.items()]
-        return tests[0] if len(tests) == 1 else lambda r: all(t(r) for t in tests)
+        return tests[0] if len(tests) == 1 else _needing(lambda r: all(t(r) for t in tests), _all_of(tests))
     if isinstance(selection, list):
         if not selection:
             raise SigmaError("a search is empty")
         options = [_compile_selection(s) if isinstance(s, (dict, list)) else _compile_field("", s) for s in selection]
-        return lambda r: any(o(r) for o in options)
+        return _needing(lambda r: any(o(r) for o in options), _one_of(options))
     return _compile_field("", selection)
 
 
@@ -317,14 +403,14 @@ def _compile_condition(text: str, selections: dict[str, Predicate]) -> Predicate
         while peek() == "or":
             take()
             parts.append(conjunction())
-        return parts[0] if len(parts) == 1 else lambda r: any(p(r) for p in parts)
+        return parts[0] if len(parts) == 1 else _needing(lambda r: any(p(r) for p in parts), _one_of(parts))
 
     def conjunction() -> Predicate:
         parts = [term()]
         while peek() == "and":
             take()
             parts.append(term())
-        return parts[0] if len(parts) == 1 else lambda r: all(p(r) for p in parts)
+        return parts[0] if len(parts) == 1 else _needing(lambda r: all(p(r) for p in parts), _all_of(parts))
 
     def term() -> Predicate:
         token = take()
@@ -344,9 +430,11 @@ def _compile_condition(text: str, selections: dict[str, Predicate]) -> Predicate
             if not chosen:
                 raise SigmaError(f"the condition names an unknown search '{name}'")
             if token.lower() == "all":
-                return lambda r: all(p(r) for p in chosen)
+                return _needing(lambda r: all(p(r) for p in chosen), _all_of(chosen))
             needed = int(token) if token.isdigit() else 1
-            return lambda r: sum(1 for p in chosen if p(r)) >= needed if needed > 1 else any(p(r) for p in chosen)
+            if needed < 1:
+                return lambda r: True
+            return _needing(lambda r: sum(1 for p in chosen if p(r)) >= needed if needed > 1 else any(p(r) for p in chosen), _one_of(chosen))
         if token not in selections:
             raise SigmaError(f"the condition names an unknown search '{token}'")
         return selections[token]
@@ -380,6 +468,8 @@ def compile_rule(document: Any) -> SigmaRule:
     meaning = " ".join(str(document.get("description") or "Matches a community rule.").split())[:1000]
     if false_alarms:
         meaning += f" Known false alarms: {'; '.join(false_alarms)[:500]}"
+    if author := " ".join(str(document.get("author") or "").split())[:200]:
+        meaning += f" Rule by {author}."  # the rules' licence asks for this
     uid = str(document.get("id") or hashlib.sha256(json.dumps(document, default=str).encode()).hexdigest())
     return SigmaRule(
         rule_id=f"SEN-S-{uid.replace('-', '')[:12]}",
@@ -389,6 +479,7 @@ def compile_rule(document: Any) -> SigmaRule:
         technique=techniques[0] if techniques else "",
         logsource=source,
         matches=compiled[0] if len(compiled) == 1 else lambda r: any(c(r) for c in compiled),
+        needs=_one_of(compiled),
     )
 
 

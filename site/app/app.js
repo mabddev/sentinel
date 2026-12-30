@@ -116,6 +116,7 @@ function showDetail(f) {
   } });
   $("detail").replaceChildren(
     el("h2", { textContent: f.title }), el("p", { textContent: f.explanation || "" }), el("p", { textContent: f.meaning || "" }),
+    el("h3", { textContent: "What to do next" }), el("pre", { textContent: f.advice }),
     el("dl", {}, ...facts.filter(([, v]) => v).flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])),
     el("pre", { textContent: Object.entries(f.observed).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n") }),
     el("p", { className: "actions" }, ...(f.status === "new" ? [review("Confirm", "confirmed"), review("Dismiss", "dismissed")] : [review("Undo review", "new")])));

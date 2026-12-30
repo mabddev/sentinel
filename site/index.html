@@ -58,10 +58,10 @@
   <h2>What it reads, and what it finds</h2>
   <dl>
     <div><dt>Windows event logs</dt><dd>Password theft, stolen administrator rights, code injection, hidden autostart entries, and attackers moving between computers.</dd></div>
-    <div><dt>Linux and web server logs</dt><dd>Password guessing, logins after many failures, SQL injection, Log4Shell, scanners, and reverse shells.</dd></div>
+    <div><dt>Linux and web server logs</dt><dd>Syslog, the systemd journal, audit and login records, Apache, nginx, and IIS. Password guessing, logins after many failures, SQL injection, Log4Shell, scanners, and reverse shells.</dd></div>
     <div><dt>Network captures</dt><dd>Port scans, malware that calls home, data hidden in DNS, and passwords sent in the clear.</dd></div>
   </dl>
-  <p>Findings name the matching <a href="https://attack.mitre.org/">MITRE ATT&amp;CK</a> technique. SENTINEL has 39 rules of its own and can add over 1,000 from the <a href="https://github.com/SigmaHQ/sigma">Sigma</a> project.</p>
+  <p>Findings name the matching <a href="https://attack.mitre.org/">MITRE ATT&amp;CK</a> technique. SENTINEL has 46 rules of its own and can add thousands from the <a href="https://github.com/SigmaHQ/sigma">Sigma</a> and <a href="https://github.com/Yamato-Security/hayabusa-rules">Hayabusa</a> projects.</p>
 </section>
 
 <section id="versions" class="band">
@@ -72,10 +72,13 @@
       <tbody>
         <tr><th scope="row">Logs and captures, findings, attack story, reports</th><td>Yes</td><td>Yes</td></tr>
         <tr><th scope="row">Works without internet</th><td>Once the page is open</td><td>Yes</td></tr>
+        <tr><th scope="row">What to do next, with commands to copy</th><td>Yes</td><td>Yes</td></tr>
+        <tr><th scope="row">Checks that evidence is unchanged</th><td>No</td><td>Yes</td></tr>
         <tr><th scope="row">Keeps your work</th><td>Until you close the tab</td><td>Yes</td></tr>
+        <tr><th scope="row">Checks a computer or server for signs of an attack and likely malware</th><td>No</td><td>Yes</td></tr>
         <tr><th scope="row">Watches this computer live</th><td>No</td><td>Yes</td></tr>
         <tr><th scope="row">Threat lists, Tor relays, and online lookups</th><td>No</td><td>Yes</td></tr>
-        <tr><th scope="row">AI assistant, and 25 tools such as Nmap and YARA</th><td>No</td><td>Yes</td></tr>
+        <tr><th scope="row">AI assistant, and firewall and SSH setup</th><td>No</td><td>Yes</td></tr>
         <tr><th scope="row">Large files</th><td>Slower</td><td>Best</td></tr>
       </tbody>
     </table></div>
@@ -87,11 +90,14 @@
 <section id="accuracy" class="wrap">
   <h2>How much does it catch?</h2>
   <p>Tested on 121 public recordings of real attack techniques, kept aside while the rules were written.</p>
-  <div class="bars" role="img" aria-label="Recordings flagged: 60 percent with SENTINEL's own rules, 72 percent with Sigma rules added">
-    <div><span>Own rules</span><i style="--share:60%"></i><b>60%</b></div>
-    <div><span>With Sigma rules</span><i style="--share:72%"></i><b>72%</b></div>
+  <div class="bars" role="img" aria-label="Recordings flagged: SENTINEL with community rules 88 percent, Hayabusa 87 percent, Chainsaw 79 percent, SENTINEL with only its own rules 61 percent">
+    <div><span>SENTINEL, community rules</span><i style="--share:88%"></i><b>88%</b></div>
+    <div><span>Hayabusa</span><i class="other" style="--share:87%"></i><b>87%</b></div>
+    <div><span>Chainsaw</span><i class="other" style="--share:79%"></i><b>79%</b></div>
+    <div><span>SENTINEL, only own rules</span><i style="--share:61%"></i><b>61%</b></div>
   </div>
-  <p>On three clean Windows computers, its own rules raised 10 serious alerts in 174,196 events. Most pointed to real changes, such as a cleared log. The <a href="https://github.com/mabddev/sentinel#how-well-does-it-detect">README</a> explains how this was measured. A finding is a lead to check, not proof.</p>
+  <p>Hayabusa and Chainsaw are free command-line tools for Windows event logs. The community rules are free rules of the Sigma and Hayabusa projects, which the desktop app downloads. With them, SENTINEL marks the most as high or critical: 71%, against 64% and 60%. It also reads Linux, web server, and network evidence. <a href="https://github.com/mabddev/sentinel/blob/master/docs/DETECTION.md">See all results, and what SENTINEL misses</a>.</p>
+  <p>On three clean Windows computers with 1.16 million events, SENTINEL reported 37 high or critical findings. Several were real changes, such as a cleared log. A finding is a lead to check, not proof.</p>
 </section>
 
 <section class="wrap look">

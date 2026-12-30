@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -21,8 +24,12 @@ from sentinel.models.evidence import EvidenceRecord
 from sentinel.models.finding import Finding
 from sentinel.modules.detection.log_rules import LogDetector
 from sentinel.modules.detection.service import EVENT_QUERY, DetectionService, save_finding
+from sentinel.modules.evidence import record
 from sentinel.modules.logs.importer import insert_events, insert_evidence
+from sentinel.modules.logs.parsers import is_compressed
 from sentinel.modules.logs.parsers.evtx_parser import WindowsXmlParser, element_to_event
+from sentinel.modules.logs.parsers.journal import JOURNALCTL, JournalFileParser, is_journal_entry, journal_event
+from sentinel.modules.logs.parsers.login_records import LoginRecordParser, record_layout
 from sentinel.modules.logs.parsers.text_parser import TextParser
 from sentinel.modules.logs.preset import build_default_registry
 
@@ -39,7 +46,39 @@ WINDOWS_LOGS = {
     "Microsoft-Windows-Sysmon/Operational": "Sysmon (if installed)",
     "Application": "Application",
 }
-_LINUX_LOGS = ("/var/log/auth.log", "/var/log/secure", "/var/log/syslog", "/var/log/messages")
+JOURNAL = "systemd journal"
+# Logs of Linux and macOS programs -> what they hold.  Not every system has them all.
+SYSTEM_LOGS = {
+    "/var/log/auth.log": "Logins and sudo",
+    "/var/log/secure": "Logins and sudo",
+    "/var/log/syslog": "System messages",
+    "/var/log/messages": "System messages",
+    "/var/log/system.log": "System messages",
+    "/var/log/audit/audit.log": "Audit log",
+    "/var/log/btmp": "Failed logins",
+    "/var/log/wtmp": "Logins",
+    "/var/log/kern.log": "Kernel",
+    "/var/log/ufw.log": "Firewall",
+    "/var/log/firewalld": "Firewall",
+    "/var/log/fail2ban.log": "Fail2ban",
+    "/var/log/apache2/access.log": "Apache requests",
+    "/var/log/apache2/error.log": "Apache errors",
+    "/var/log/httpd/access_log": "Apache requests",
+    "/var/log/httpd/error_log": "Apache errors",
+    "/var/log/nginx/access.log": "nginx requests",
+    "/var/log/nginx/error.log": "nginx errors",
+    "/var/log/mysql/error.log": "MySQL errors",
+    "/var/log/suricata/eve.json": "Suricata alerts",
+}
+_MAIN_LOGS = (
+    "/var/log/auth.log", "/var/log/secure", "/var/log/syslog", "/var/log/messages", "/var/log/system.log",
+    "/var/log/audit/audit.log", "/var/log/apache2/access.log", "/var/log/httpd/access_log", "/var/log/nginx/access.log",
+    "/var/log/suricata/eve.json",
+)
+NO_ACCESS = (
+    "SENTINEL may not read {name}. Add yourself to the groups that may, then sign in again: "
+    "sudo usermod -aG adm,systemd-journal $USER"
+)
 
 
 class Source(Protocol):
@@ -57,15 +96,22 @@ class LogTail:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.name = self.path.name
-        with self.path.open("rb") as f:
-            empty = not f.read(1)
-        self.parser: BaseParser = (None if empty else build_default_registry().detect(self.path)) or TextParser()
-        if type(self.parser).parse_line is BaseParser.parse_line or self.path.suffix.lower() == ".gz":
-            raise ValueError(f"{self.name} cannot be watched because it is not a line-by-line log. Import it instead.")
+        self.parser: BaseParser = TextParser()
+        self._known = False  # whether the format is known; an empty file has none yet
+        self._detect()
         info = self.path.stat()
         self._offset, self._file = info.st_size, info.st_ino
 
+    def _detect(self) -> None:
+        if self._known or not self.path.stat().st_size:
+            return
+        parser = build_default_registry().detect(self.path)
+        if parser is None or type(parser).parse_line is BaseParser.parse_line or is_compressed(self.path):
+            raise ValueError(f"{self.name} is not written line by line, so it cannot be watched. Open it in the Log Analyzer instead.")
+        self.parser, self._known = parser, True
+
     def read(self) -> list[NormalizedEvent]:
+        self._detect()
         info = self.path.stat()
         if info.st_ino != self._file or info.st_size < self._offset:  # replaced or emptied
             self._offset, self._file = 0, info.st_ino
@@ -88,6 +134,70 @@ class LogTail:
                     event.line_number = None  # unknown: reading started at the end
                     events.append(event)
         return events
+
+
+class LoginRecordTail:
+    """New records of the binary files ``wtmp`` and ``btmp``."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.name = self.path.name
+        self.parser: BaseParser = LoginRecordParser()
+        with self.path.open("rb"):  # fails now if the file may not be read
+            self._offset = self.path.stat().st_size
+
+    def read(self) -> list[NormalizedEvent]:
+        size = self.path.stat().st_size
+        if size < self._offset:
+            self._offset = 0
+        if size == self._offset:
+            return []
+        with self.path.open("rb") as f:
+            layout = record_layout(f.read(4096))
+            if layout is None:
+                return []
+            f.seek(self._offset)
+            data = f.read(READ_LIMIT // layout.size * layout.size)
+        data = data[: len(data) // layout.size * layout.size]
+        self._offset += len(data)
+        return list(self.parser.parse_records(data, layout, self.path))
+
+
+class JournalTail:
+    """New entries of the systemd journal, the only log on many Linux systems."""
+
+    def __init__(self):
+        self.name = JOURNAL
+        self.parser: BaseParser = JournalFileParser()
+        self._since = f"--since=@{int(time.time())}"
+        newest = self._query("--lines=1")
+        self._cursor = newest[-1].get("__CURSOR") if newest else None
+
+    def _query(self, *options: str) -> list[dict]:
+        try:
+            done = subprocess.run([*JOURNALCTL, *options], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise OSError(f"The systemd journal cannot be read: {exc}") from None
+        if done.returncode and not done.stdout:
+            reason = done.stderr.decode("utf-8", "replace").strip()
+            if "permission" in reason.lower():
+                raise PermissionError(NO_ACCESS.format(name="the systemd journal"))
+            raise OSError(f"The systemd journal cannot be read: {reason[:200] or 'journalctl failed'}")
+        entries = []
+        for line in done.stdout.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if is_journal_entry(entry):
+                entries.append(entry)
+        return entries
+
+    def read(self) -> list[NormalizedEvent]:
+        entries = self._query(f"--after-cursor={self._cursor}" if self._cursor else self._since)
+        if entries:
+            self._cursor = entries[-1].get("__CURSOR") or self._cursor
+        return [journal_event(entry, Path(JOURNAL), self.parser) for entry in entries]
 
 
 class WindowsLogTail:
@@ -138,12 +248,31 @@ def default_sources() -> list[str]:
     """Return the logs of this computer that are worth watching."""
     if sys.platform == "win32":
         return list(WINDOWS_LOGS)[:5]
-    return [p for p in _LINUX_LOGS if os.access(p, os.R_OK)]
+    logs = [p for p in _MAIN_LOGS if os.access(p, os.R_OK)]
+    if shutil.which("journalctl") and not any(p.endswith(("auth.log", "secure")) for p in logs):
+        logs.insert(0, JOURNAL)  # it holds the logins that no readable file has
+    return logs
+
+
+def available_sources() -> dict[str, str]:
+    """Return every log this computer has -> its name in the menu."""
+    if sys.platform == "win32":
+        return {channel: f"Windows log: {label}" for channel, label in WINDOWS_LOGS.items()}
+    journal = {JOURNAL: "Systemd journal (all system messages)"} if shutil.which("journalctl") else {}
+    return {**journal, **{path: f"{label}: {path}" for path, label in SYSTEM_LOGS.items() if os.path.exists(path)}}
 
 
 def open_source(target: str) -> Source:
-    """Open a Windows log by name, or any other target as a file."""
-    return WindowsLogTail(target) if target in WINDOWS_LOGS and sys.platform == "win32" else LogTail(Path(target))
+    """Open a system log by name, or any other target as a file."""
+    if target in WINDOWS_LOGS and sys.platform == "win32":
+        return WindowsLogTail(target)
+    if target == JOURNAL:
+        return JournalTail()
+    path = Path(target)
+    try:
+        return LoginRecordTail(path) if path.name in ("wtmp", "btmp") else LogTail(path)
+    except PermissionError:
+        raise PermissionError(NO_ACCESS.format(name=path.name) if sys.platform != "win32" else f"Windows does not let SENTINEL read {path.name}.") from None
 
 
 @dataclass
@@ -186,6 +315,7 @@ class Watch:
                         parser_name=self.source.parser.name, parser_version=self.source.parser.version,
                         record_count=0, status="live", diagnostics=[],
                     ))
+                    record(conn, "Live recording started", self.label)
                 insert_events(conn, self._evidence_id, events)
                 conn.execute("UPDATE evidence SET record_count = record_count + ? WHERE id = ?", (len(events), self._evidence_id))
                 conn.execute("COMMIT")

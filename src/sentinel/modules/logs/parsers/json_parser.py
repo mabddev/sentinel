@@ -18,7 +18,8 @@ from typing import Any, Iterator, Optional, TextIO
 
 from sentinel.core.parser_registry import BaseParser, ParseResult, detect_json
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import parse_timestamp
+from sentinel.modules.logs.parsers import open_log, parse_timestamp
+from sentinel.modules.logs.parsers.journal import is_journal_entry, journal_event
 
 
 # Mapping from common JSON keys to normalized event fields.
@@ -39,7 +40,14 @@ _FIELD_MAP = {
     "src_ip": "source_ip",
     "source_ip": "source_ip",
     "srcaddress": "source_ip",
+    "remote_addr": "source_ip",
+    "remote_ip": "source_ip",
+    "client_ip": "source_ip",
+    "clientip": "source_ip",
+    "ts": "timestamp",
+    "log": "message",
     "dst_ip": "destination_ip",
+    "dest_ip": "destination_ip",
     "destination_ip": "destination_ip",
     "destaddress": "destination_ip",
     "username": "username",
@@ -67,7 +75,7 @@ def _loads(text: str) -> Any:
 class JsonParser(BaseParser):
     name = "json"
     version = "1.0"
-    supported_extensions = [".json", ".jsonl"]
+    supported_extensions = [".json", ".jsonl", ".ndjson"]
 
     def detect(self, file_path: Path, peek: bytes) -> float:
         if detect_json(peek):
@@ -79,7 +87,7 @@ class JsonParser(BaseParser):
 
     def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            with file_path.open("r", encoding="utf-8-sig", errors="replace") as f:
+            with open_log(file_path) as f:
                 first = f.readline()
                 while first and not first.strip():
                     first = f.readline()
@@ -149,6 +157,8 @@ class JsonParser(BaseParser):
         return self._obj_to_event(value, file_path, line_number=line_number) if isinstance(value, dict) else None
 
     def _obj_to_event(self, obj: dict, file_path: Path, **kwargs) -> NormalizedEvent:
+        if is_journal_entry(obj):
+            return journal_event(obj, file_path, self, kwargs.get("line_number"))
         mapped: dict[str, str] = {}
         source_specific: dict = {}
         for key, value in obj.items():
@@ -157,6 +167,11 @@ class JsonParser(BaseParser):
                 mapped[norm_key] = value
             else:
                 source_specific[key] = value
+
+        alert = obj.get("alert")  # Suricata's eve.json
+        if isinstance(alert, dict) and alert.get("signature"):
+            mapped.setdefault("source", "suricata")
+            mapped.setdefault("message", str(alert["signature"]))
 
         for key in ("platform", "source", "event_type", "severity", "source_ip", "destination_ip", "username", "hostname", "message"):
             if mapped.get(key) is not None and not isinstance(mapped[key], str):

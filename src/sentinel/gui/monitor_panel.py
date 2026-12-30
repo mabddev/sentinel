@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +25,7 @@ from sentinel.core.logging import get_logger
 from sentinel.gui.widgets import NoticeBanner, PageHeader, make_table, severity_item
 from sentinel.models.finding import Finding
 from sentinel.modules.detection import DetectionService
-from sentinel.modules.detection.monitor import WINDOWS_LOGS, PollResult, Watch, default_sources, open_source
+from sentinel.modules.detection.monitor import WINDOWS_LOGS, PollResult, Watch, available_sources, default_sources, open_source
 
 log = get_logger(__name__)
 
@@ -46,6 +45,10 @@ class _Row:
     job_id: Optional[str] = None
     alerts: int = 0
     last: str = ""
+
+
+def _start_folder() -> str:
+    return "/var/log" if Path("/var/log").is_dir() else ""
 
 
 class MonitorPanel(QWidget):
@@ -76,10 +79,9 @@ class MonitorPanel(QWidget):
         self.add_btn = QPushButton("Watch a log")
         menu = QMenu(self.add_btn)
         menu.addAction("Log file…", self._choose_file)
-        if sys.platform == "win32":
-            menu.addSeparator()
-            for channel, label in WINDOWS_LOGS.items():
-                menu.addAction(f"Windows log: {label}", lambda c=channel: self.watch(c))
+        menu.addSeparator()
+        for target, label in available_sources().items():
+            menu.addAction(label, lambda t=target: self.watch(t))
         self.add_btn.setMenu(menu)
         self.start_btn = QPushButton("Watch this computer")
         self.start_btn.setObjectName("primaryButton")
@@ -124,7 +126,7 @@ class MonitorPanel(QWidget):
     # Choosing what to watch
     # ------------------------------------------------------------------ #
     def _choose_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a log file to watch", "", "Log files (*.log *.txt *.json *.jsonl);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a log file to watch", _start_folder(), "All files (*);;Log files (*.log *.txt *.json *.jsonl)")
         if path:
             self.watch(path)
 

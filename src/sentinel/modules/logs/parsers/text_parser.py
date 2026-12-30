@@ -24,7 +24,7 @@ class TextParser(BaseParser):
         ext = file_path.suffix.lower()
         if ext in self.supported_extensions:
             return 0.5
-        return 0.1  # low confidence fallback
+        return 0.0 if b"\0" in peek else 0.1  # last choice for text without a known ending
 
     def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:

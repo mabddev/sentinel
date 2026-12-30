@@ -8,7 +8,6 @@ concurrency, theme, and database path.  Changes are persisted through the
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -27,9 +26,9 @@ from PySide6.QtWidgets import (
 )
 
 from sentinel.core.config import ConfigService
+from sentinel.core.errors import explain_error
 from sentinel.core.database import default_db_path
 from sentinel.core.logging import get_logger, setup_logging
-from sentinel.gui.plugins_dialog import PluginsDialog
 from sentinel.gui.widgets import NoticeBanner, PageHeader
 
 log = get_logger(__name__)
@@ -104,8 +103,11 @@ class SettingsPanel(QWidget):
         self.auto_detect_cb = QCheckBox("Scan logs and captures as soon as they are opened")
         detection_layout.addRow(self.auto_detect_cb)
         self.auto_lists_cb = QCheckBox("Download Tor lists, threat lists, and detection rules")
-        self.auto_lists_cb.setToolTip("Gets public lists twice a day and the Sigma rules once. Nothing about your evidence is sent.")
+        self.auto_lists_cb.setToolTip("Gets public lists twice a day and the Sigma and Hayabusa rules once. Nothing about your evidence is sent.")
         detection_layout.addRow(self.auto_lists_cb)
+        self.hashes_cb = QCheckBox("Look up unknown programs when this computer is checked")
+        self.hashes_cb.setToolTip("Sends only the SHA-1 hash of a file, never the file or its name, to Team Cymru's Malware Hash Registry.")
+        detection_layout.addRow(self.hashes_cb)
         self.sensitivity_combo = QComboBox()
         self.sensitivity_combo.addItem("Low: fewer alerts", "low")
         self.sensitivity_combo.addItem("Normal", "normal")
@@ -113,7 +115,7 @@ class SettingsPanel(QWidget):
         detection_layout.addRow("Sensitivity:", self.sensitivity_combo)
 
         # --- Storage group ------------------------------------------- #
-        storage = QGroupBox("Storage and plugins")
+        storage = QGroupBox("Storage")
         storage_layout = QFormLayout(storage)
         storage_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
@@ -130,13 +132,6 @@ class SettingsPanel(QWidget):
         self.effective_db_label.setObjectName("pageSubtitle")
         self.effective_db_label.setWordWrap(True)
         storage_layout.addRow("Active database:", self.effective_db_label)
-
-        plugins_btn = QPushButton("Show plugins…")
-        plugins_btn.clicked.connect(lambda: PluginsDialog(parent=self).exec())
-        plugins_row = QHBoxLayout()
-        plugins_row.addWidget(plugins_btn)
-        plugins_row.addStretch(1)
-        storage_layout.addRow("Plugins:", plugins_row)
 
         # --- Actions ------------------------------------------------- #
         btn_layout = QHBoxLayout()
@@ -184,6 +179,7 @@ class SettingsPanel(QWidget):
             self.log_level_combo.setCurrentIndex(idx)
         self.auto_detect_cb.setChecked(s.auto_detect)
         self.auto_lists_cb.setChecked(s.auto_update_lists)
+        self.hashes_cb.setChecked(s.look_up_hashes)
         self.sensitivity_combo.setCurrentIndex(max(0, self.sensitivity_combo.findData(s.detection_sensitivity)))
         self.db_path_edit.setText(s.database_path or "")
         effective = s.database_path or str(default_db_path())
@@ -198,6 +194,7 @@ class SettingsPanel(QWidget):
         s.log_level = self.log_level_combo.currentText()
         s.auto_detect = self.auto_detect_cb.isChecked()
         s.auto_update_lists = self.auto_lists_cb.isChecked()
+        s.look_up_hashes = self.hashes_cb.isChecked()
         s.detection_sensitivity = self.sensitivity_combo.currentData()
         s.database_path = self.db_path_edit.text().strip()
         try:
@@ -209,5 +206,5 @@ class SettingsPanel(QWidget):
             log.info("Settings applied")
         except Exception as exc:
             log.exception("Failed to persist settings")
-            self.feedback_label.setText(f"Could not save settings: {exc}")
+            self.feedback_label.setText(f"Could not save settings. {explain_error(exc)}")
         self.settings_changed.emit()

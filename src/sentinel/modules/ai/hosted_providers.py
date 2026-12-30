@@ -1,12 +1,13 @@
-"""Google Gemini, Anthropic Claude, and presets for OpenAI-style services."""
+"""Google Gemini, Anthropic Claude, and services the user adds."""
 
 from __future__ import annotations
 
+import re
 import urllib.parse
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 from sentinel.modules.ai.http_client import AICommunicationError, get_json, post_json
-from sentinel.modules.ai.openai_provider import MAX_OUTPUT_TOKENS, HostedProvider, OpenAICompatibleProvider
+from sentinel.modules.ai.openai_provider import LOOPBACK_HOSTS, MAX_OUTPUT_TOKENS, HostedProvider, OpenAICompatibleProvider
 from sentinel.modules.ai.providers import SYSTEM_GUARD, AIProviderConfig
 
 
@@ -106,24 +107,36 @@ class AnthropicProvider(HostedProvider):
         return [m["id"] for m in data.get("data") or [] if m.get("id")]
 
 
-# (provider ID, name, base URL, key variable, default model, local only)
-_PRESETS = (
-    ("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b", False),
-    ("mistral", "Mistral AI", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-small-latest", False),
-    ("deepseek", "DeepSeek", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "deepseek-flash", False),
-    ("openrouter", "OpenRouter (many models)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter/auto", False),
-    ("lmstudio", "LM Studio (Local)", "http://localhost:1234/v1", None, "", True),
-)
+# Key variables of services that version 0.4.0 listed by itself
+_FORMER = {
+    "groq": ("Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    "mistral": ("Mistral AI", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    "deepseek": ("DeepSeek", "https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    "lmstudio": ("LM Studio on this computer", "http://localhost:1234/v1", ""),
+}
 
 
-def preset_providers() -> list[OpenAICompatibleProvider]:
-    """Return ready-made providers for services that copy OpenAI's format."""
-    return [
-        OpenAICompatibleProvider(
+class CustomProvider(OpenAICompatibleProvider):
+    """A service the user added.  An address on this computer needs no key and sends nothing out."""
+
+    def __init__(self, provider_id: str, name: str, base_url: str, api_key_env: str = ""):
+        super().__init__(
             AIProviderConfig(
-                provider_id=pid, name=name, base_url=url, api_key_env=env, model=model,
-                local_only=local, timeout=120.0,
+                provider_id=provider_id, name=name, base_url=base_url, model="", timeout=120.0,
+                api_key_env=api_key_env or f"SENTINEL_{re.sub(r'[^A-Z0-9]+', '_', name.upper()).strip('_') or 'CUSTOM'}_KEY",
             )
         )
-        for pid, name, url, env, model, local in _PRESETS
-    ]
+
+    def is_local_only(self) -> bool:
+        return (urllib.parse.urlsplit(self.config.base_url or "").hostname or "").lower() in LOOPBACK_HOSTS
+
+
+def custom_providers(options: Mapping[str, Mapping[str, Any]]) -> list[CustomProvider]:
+    """Return the providers the user added, from the saved settings."""
+    found = []
+    for provider_id, saved in options.items():
+        name, url, env = _FORMER.get(provider_id, (str(saved.get("name") or ""), "", ""))
+        if name:
+            found.append(CustomProvider(provider_id, name, str(saved.get("base_url") or url), str(saved.get("api_key_env") or env)))
+    return found

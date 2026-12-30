@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
 
+from sentinel.core.errors import explain_error
 from sentinel.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -214,7 +215,7 @@ class JobManager(QObject):
         if job.status == JobStatus.COMPLETED:
             self.job_completed.emit(job.id, job.result)
         elif job.status == JobStatus.FAILED:
-            msg = str(job.error) if job.error else "unknown error"
+            msg = explain_error(job.error) if isinstance(job.error, BaseException) else str(job.error or "unknown error")
             self.job_failed.emit(job.id, msg)
         elif job.status == JobStatus.CANCELLED:
             self.job_cancelled.emit(job.id)

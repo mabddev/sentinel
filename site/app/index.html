@@ -33,7 +33,7 @@
 
 <main id="start">
   <h1>Drop logs or captures here</h1>
-  <p>Windows event logs (.evtx), syslog, web server logs, JSON, CSV, and network captures (.pcap, .pcapng). Files can be compressed as .gz.</p>
+  <p>Windows event logs (.evtx), syslog, web server logs, JSON, CSV, Suricata alerts, Nmap results (XML), and network captures (.pcap, .pcapng). Files can be compressed as .gz.</p>
   <p class="actions"><button class="button main" id="open-too">Open files</button> <button class="button" id="demo">Try the demo</button></p>
   <p class="soft">Files are read by this page and are not uploaded. Everything is forgotten when you close the tab.</p>
 </main>
@@ -70,7 +70,7 @@
   <section id="events" role="tabpanel" hidden>
     <div class="bar">
       <select id="which-log" aria-label="Log file"></select>
-      <input type="search" id="event-filter" placeholder="Search all events of this file" aria-label="Search events">
+      <input type="search" id="event-filter" placeholder="For example: user:root &quot;failed password&quot; -cron after:2026-01-15" aria-label="Search events">
       <button class="button" id="back">Previous</button><button class="button" id="next">Next</button>
       <span class="soft" id="event-count"></span>
     </div>

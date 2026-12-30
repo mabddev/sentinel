@@ -12,6 +12,7 @@ from sentinel.core.database import get_connection
 from sentinel.core.parser_registry import sha256_file
 from sentinel.core.logging import get_logger
 from sentinel.models.finding import Finding
+from sentinel.modules import evidence
 from sentinel.modules.detection.intel_rules import detect_known_addresses
 from sentinel.modules.detection.log_rules import detect_in_events
 from sentinel.modules.detection.network_rules import NetworkDetector, detect_in_capture
@@ -23,7 +24,7 @@ log = get_logger(__name__)
 
 STATUSES = ("new", "reviewed", "confirmed", "dismissed")
 EVENT_QUERY = """
-    SELECT id, timestamp, platform, source, event_type, event_id, source_ip, username,
+    SELECT id, timestamp, platform, source, event_type, event_id, source_ip, destination_ip, username,
            hostname, message, source_specific, line_number
     FROM events WHERE evidence_id = ? AND id > ?
 """
@@ -61,15 +62,15 @@ class DetectionService:
             files = conn.execute(
                 "SELECT id, file_path, file_hash FROM evidence WHERE ? IS NULL OR id = ?", (evidence_id, evidence_id)
             ).fetchall()
-            for evidence in files:
-                rows = conn.execute(f"{EVENT_QUERY} ORDER BY id", (evidence["id"], 0))
+            for file in files:
+                rows = conn.execute(f"{EVENT_QUERY} ORDER BY id", (file["id"], 0))
                 findings = detect_in_events(
-                    rows, scope=evidence["file_hash"], sensitivity=self.sensitivity, cancel=cancel, rules=self.rules()
+                    rows, scope=file["file_hash"], sensitivity=self.sensitivity, cancel=cancel, rules=self.rules()
                 )
                 if cancel and cancel():
                     break
-                findings += self.check_log_addresses(conn, evidence["id"], evidence["file_hash"])
-                self._save(findings, evidence["file_path"], str(evidence["id"]))
+                findings += self.check_log_addresses(conn, file["id"], file["file_hash"])
+                self._save(findings, file["file_path"], str(file["id"]))
                 found.extend(findings)
         return found
 
@@ -130,7 +131,7 @@ class DetectionService:
                 talks = conn.execute("SELECT * FROM conversations WHERE capture_id = ?", (r["id"],)).fetchall()
                 sources.append((r["file_path"], None, self._known_addresses(_conversation_contacts(talks), r["file_hash"])))
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM findings WHERE status = 'new' AND detection_rule LIKE 'SEN-I%'")
+            conn.execute("DELETE FROM findings WHERE status = 'new' AND note = '' AND detection_rule LIKE 'SEN-I%'")
             for path, evidence_id, findings in sources:
                 for finding in findings:
                     finding.source_file = path
@@ -164,6 +165,9 @@ class DetectionService:
         """Forget one imported log with its events and findings.  The file itself is not touched."""
         with get_connection(self.db_path) as conn:
             conn.execute("BEGIN")
+            file = conn.execute("SELECT file_path, file_hash FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
+            if file:
+                evidence.record(conn, "File removed", f"{file['file_path']} (SHA-256 {file['file_hash']})")
             conn.execute("DELETE FROM findings WHERE related_evidence_ids = ?", (json.dumps([str(evidence_id)]),))
             conn.execute("DELETE FROM events WHERE evidence_id = ?", (evidence_id,))
             conn.execute("DELETE FROM evidence WHERE id = ?", (evidence_id,))
@@ -199,7 +203,7 @@ class DetectionService:
             conn.execute("BEGIN")
             try:
                 conn.execute(
-                    "DELETE FROM findings WHERE source_file = ? AND status = 'new' AND detection_rule LIKE 'SEN-%'",
+                    "DELETE FROM findings WHERE source_file = ? AND status = 'new' AND note = '' AND detection_rule LIKE 'SEN-%'",
                     (source_file,),
                 )
                 for f in findings:
@@ -233,7 +237,23 @@ class DetectionService:
         if status not in STATUSES:
             raise ValueError(f"Unknown status: {status}")
         with get_connection(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("UPDATE findings SET status = ? WHERE finding_id = ?", (status, finding_id))
+            evidence.record(conn, "Finding reviewed", f"{_title(conn, finding_id)}: {status}")
+            conn.execute("COMMIT")
+
+    def set_note(self, finding_id: str, note: str) -> None:
+        """Keep the analyst's own words about a finding."""
+        with get_connection(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE findings SET note = ? WHERE finding_id = ?", (note.strip()[:5000], finding_id))
+            evidence.record(conn, "Note changed", f"{_title(conn, finding_id)}: {note.strip()[:300]}")
+            conn.execute("COMMIT")
+
+
+def _title(conn, finding_id: str) -> str:
+    row = conn.execute("SELECT title FROM findings WHERE finding_id = ?", (finding_id,)).fetchone()
+    return row["title"] if row else finding_id
 
 
 def _conversation_contacts(talks) -> list[tuple]:

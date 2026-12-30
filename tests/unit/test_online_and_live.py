@@ -139,9 +139,9 @@ def test_live_log_file(db, tmp_path):
 
 
 def test_files_that_cannot_be_watched(tmp_path):
-    path = tmp_path / "a.csv"
-    path.write_text("timestamp,message\n2026-01-01,hello\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="Import it instead"):
+    path = tmp_path / "a.xml"
+    path.write_text("<nmaprun></nmaprun>\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be watched"):
         LogTail(path)
 
 

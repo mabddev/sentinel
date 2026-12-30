@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sentinel.core.logging import get_logger
-from sentinel.modules.ai.providers import AIProvider, AIProviderConfig
+from sentinel.modules.ai.providers import AIProvider
 
 log = get_logger(__name__)
 
@@ -25,6 +25,10 @@ class AIProviderRegistry:
         """Register an AI provider."""
         self._providers[provider.provider_id] = provider
         log.debug("Registered AI provider %r", provider.provider_id)  # no availability check: it uses the network
+
+    def remove(self, provider_id: str) -> None:
+        """Forget a provider the user added."""
+        self._providers.pop(provider_id, None)
 
     def get_provider(self, provider_id: str) -> Optional[AIProvider]:
         return self._providers.get(provider_id)
@@ -82,15 +86,13 @@ def build_default_registry() -> AIProviderRegistry:
     and must never be required for core functionality.
     """
     registry = AIProviderRegistry()
-    from sentinel.modules.ai.hosted_providers import AnthropicProvider, GeminiProvider, preset_providers
+    from sentinel.modules.ai.hosted_providers import AnthropicProvider, GeminiProvider
     from sentinel.modules.ai.openai_provider import OpenAICompatibleProvider
     from sentinel.modules.ai.ollama_provider import OllamaProvider
 
     registry.register(OpenAICompatibleProvider())
     registry.register(GeminiProvider())
     registry.register(AnthropicProvider())
-    for provider in preset_providers():
-        registry.register(provider)
     registry.register(OllamaProvider())
     return registry
 

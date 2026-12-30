@@ -6,6 +6,7 @@ with consent and redaction controls, and provider setup.
 
 from __future__ import annotations
 
+import uuid
 from typing import Optional, Union
 
 from PySide6.QtWidgets import (
@@ -24,12 +25,15 @@ from PySide6.QtWidgets import (
 )
 
 from sentinel.core.config import ConfigService
+from sentinel.core.errors import explain_error
 from sentinel.core.job_manager import JobManager
 from sentinel.core.session_keys import get_key, set_key
 from sentinel.core.logging import get_logger
 from sentinel.gui.ai_workspace import AIWorkspace, PendingJob
+from sentinel.gui.provider_dialog import ProviderDialog
 from sentinel.gui.widgets import NoticeBanner, PageHeader
 from sentinel.modules.ai.agent import CLOUD_PROMPT_CHARS, LOCAL_PROMPT_CHARS, READ_ACTIONS, AgentRun, parse_action
+from sentinel.modules.ai.hosted_providers import CustomProvider, custom_providers
 from sentinel.modules.ai.openai_provider import HYPOTHESIS_PREFIX
 from sentinel.modules.ai.providers import AIResponse
 from sentinel.modules.ai.redaction import Redactor
@@ -78,6 +82,8 @@ class AIAssistantPanel(QWidget):
         self._last_prompt = ""
         self._ai_registry = build_ai_registry()
         if config:
+            for provider in custom_providers(config.settings.ai_options):
+                self._ai_registry.register(provider)
             for provider_id, options in config.settings.ai_options.items():
                 known = {k: str(v) for k, v in options.items() if k in ("base_url", "model", "api_key_env")}
                 self._ai_registry.configure_provider(provider_id, **known)
@@ -128,14 +134,14 @@ class AIAssistantPanel(QWidget):
         self.response_edit = QPlainTextEdit()
         self.response_edit.setReadOnly(True)
         self.response_edit.setPlaceholderText(
-            "Ask about your logs, captures, findings, or tool results. Answers are suggestions to check."
+            "Ask about your logs, captures, or findings. Answers are suggestions to check."
         )
         layout.addWidget(self.response_edit, stretch=1)
 
         self.workspace_cb = QCheckBox("Let the assistant read what is in SENTINEL and open pages")
         self.workspace_cb.setToolTip(
-            "It can read findings, imported logs, captures, and tool results. "
-            "It asks before opening a new file, and it cannot run tools or send lookups by itself."
+            "It can read findings, imported logs, and captures. "
+            "It asks before opening a new file, and it cannot send lookups by itself."
         )
         self.workspace_cb.setChecked(self._workspace is not None)
         self.workspace_cb.setVisible(self._workspace is not None)
@@ -181,7 +187,7 @@ class AIAssistantPanel(QWidget):
         layout.setSpacing(8)
         layout.addWidget(
             NoticeBanner(
-                "Cloud providers receive what you send. Use Ollama or LM Studio to keep everything on this computer.",
+                "Cloud providers receive what you send. Use Ollama, or add a server on this computer, to keep everything on this computer.",
                 kind="warn",
             )
         )
@@ -190,7 +196,16 @@ class AIAssistantPanel(QWidget):
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.provider_combo = QComboBox()
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        form.addRow("Provider:", self.provider_combo)
+        self.add_provider_btn = QPushButton("Add provider…")
+        self.add_provider_btn.setToolTip("Use another service that offers an OpenAI-compatible address.")
+        self.add_provider_btn.clicked.connect(self._add_provider_dialog)
+        self.remove_provider_btn = QPushButton("Remove")
+        self.remove_provider_btn.clicked.connect(self._remove_provider)
+        provider_row = QHBoxLayout()
+        provider_row.addWidget(self.provider_combo, stretch=1)
+        provider_row.addWidget(self.add_provider_btn)
+        provider_row.addWidget(self.remove_provider_btn)
+        form.addRow("Provider:", provider_row)
 
         self.base_url_edit = QLineEdit()
         self.base_url_edit.setPlaceholderText("https://api.openai.com/v1  or  http://localhost:11434")
@@ -249,6 +264,31 @@ class AIAssistantPanel(QWidget):
         self.provider_combo.blockSignals(False)
         self._on_provider_changed()
 
+    def _add_provider_dialog(self) -> None:
+        dialog = ProviderDialog(self)
+        if dialog.exec():
+            self.add_provider(*dialog.values())
+
+    def add_provider(self, name: str, base_url: str, api_key_env: str = "") -> None:
+        """Add a service with an OpenAI-compatible address and select it."""
+        provider = CustomProvider(f"custom-{uuid.uuid4().hex[:8]}", name, base_url, api_key_env)
+        self._ai_registry.register(provider)
+        self.provider_combo.addItem(name, provider.provider_id)
+        self.provider_combo.setCurrentIndex(self.provider_combo.count() - 1)
+        self._apply_config()
+
+    def _remove_provider(self) -> None:
+        provider = self._current_provider()
+        if not isinstance(provider, CustomProvider):
+            return
+        self._ai_registry.remove(provider.provider_id)
+        if self._config:
+            self._config.settings.ai_options.pop(provider.provider_id, None)
+            if self._config.settings.ai_provider == provider.provider_id:
+                self._config.settings.ai_provider = ""
+            self._config.save()
+        self._refresh_providers()
+
     def _current_provider(self):
         pid = self.provider_combo.currentData()
         return self._ai_registry.get_provider(pid) if pid else None
@@ -258,6 +298,7 @@ class AIAssistantPanel(QWidget):
         if provider is None:
             self.provider_status.setText("No provider selected")
             return
+        self.remove_provider_btn.setEnabled(isinstance(provider, CustomProvider))
         cfg = provider.config
         self.base_url_edit.setText(cfg.base_url or "" if cfg else "")
         self.model_combo.clear()
@@ -307,6 +348,8 @@ class AIAssistantPanel(QWidget):
         if self._config:
             cfg = provider.config
             options = {"base_url": cfg.base_url or "", "model": cfg.model or ""}
+            if isinstance(provider, CustomProvider):
+                options["name"] = provider.name
             if cfg.api_key_env:
                 options["api_key_env"] = cfg.api_key_env
             self._config.settings.ai_options[provider.provider_id] = options
@@ -314,7 +357,7 @@ class AIAssistantPanel(QWidget):
             try:
                 self._config.save()
             except OSError as exc:
-                note = f"could not save: {exc}"
+                note = f"could not save. {explain_error(exc)}"
         self._show_provider_state(note)
 
     def _load_models(self) -> None:

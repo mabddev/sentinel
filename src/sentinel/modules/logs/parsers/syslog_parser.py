@@ -5,18 +5,20 @@ messages, and sshd logs.  Timestamps without a year get the most recent year
 that does not put them in the future.
 
 RFC 3164:  <pri>timestamp hostname tag: message
+ISO time:  timestamp hostname tag: message   (files written by rsyslog since 2023)
 RFC 5424:  <pri>VERSION timestamp hostname app-name procid msgid [structured-data] message
 """
 
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Optional
 
-from sentinel.core.parser_registry import BaseParser, ParseResult
+from sentinel.core.parser_registry import LineParser, share_of_lines
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import extract_ips, open_log, parse_timestamp
+from sentinel.modules.logs.parsers import extract_ips, parse_timestamp
 
 # RFC 5424: <pri>VERSION ISOTIMESTAMP HOSTNAME APP-NAME PROCID MSGID [SD] MSG
 _RFC5424_RE = re.compile(
@@ -28,7 +30,8 @@ _RFC5424_RE = re.compile(
 # Files on disk (/var/log/auth.log) have no <pri> prefix; only network syslog does.
 # RFC 3164: [<pri>]Mmm dd hh:mm:ss HOSTNAME TAG[pid]: message
 _RFC3164_RE = re.compile(
-    r"^(?:<(?P<pri>\d+)>)?(?P<month>\w{3})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
+    r"^(?:<(?P<pri>\d+)>)?(?:(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?:(?P<year>\d{4})\s+)?(?P<time>\d{2}:\d{2}:\d{2})(?:\.\d+)?"
+    r"|(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\S*))\s+"
     r"(?P<hostname>\S+)\s+(?P<tag>\S+?)(?:\[(?P<pid>\d+)\])?:\s*(?P<message>.*)$"
 )
 
@@ -36,7 +39,7 @@ _RFC3164_RE = re.compile(
 _USER_RE = re.compile(r"\b(?:for (?:invalid user )?|user[= ])(?!unknown\b|user\b)(?P<user>[\w.@$-]+)")
 
 
-def _message_fields(message: str) -> dict:
+def message_fields(message: str) -> dict:
     """Return the IP addresses and user name mentioned in a syslog message."""
     ips = extract_ips(message)
     user = _USER_RE.search(message or "")
@@ -47,7 +50,15 @@ def _message_fields(message: str) -> dict:
     }
 
 
-class SyslogParser(BaseParser):
+def _with_year(data: dict) -> Optional[str]:
+    try:
+        when = datetime.strptime("{month} {day} {year} {time}".format(**data), "%b %d %Y %H:%M:%S")
+    except ValueError:
+        return None
+    return when.replace(tzinfo=timezone.utc).isoformat()
+
+
+class SyslogParser(LineParser):
     name = "syslog"
     version = "1.0"
     supported_extensions = [".log", ".txt", ".gz"]
@@ -55,35 +66,13 @@ class SyslogParser(BaseParser):
     syslog_names = {"syslog", "messages", "auth.log", "secure", "cron", "maillog"}
 
     def detect(self, file_path: Path, peek: bytes) -> float:
-        try:
-            text = peek.decode("utf-8", errors="replace")
-        except Exception:
-            return 0.0
-
-        lines = [line for line in text.splitlines() if line.strip()][:20]
         for pattern, confidence in ((_RFC5424_RE, 0.95), (_RFC3164_RE, 0.9)):
-            if lines and sum(bool(pattern.match(line.strip())) for line in lines) * 2 >= len(lines):
+            if share_of_lines(peek, pattern) >= 0.5:
                 return confidence
         # Filename hint (weak).
         if file_path.name.lower() in self.syslog_names:
             return 0.4
         return 0.0
-
-    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
-        try:
-            with open_log(file_path) as f:
-                for line_number, line in enumerate(f, start=1):
-                    if cancel and cancel():
-                        return
-                    if not line.strip():
-                        continue
-                    event = self.parse_line(line, file_path, line_number)
-                    if event is not None:
-                        yield event
-                    else:
-                        result.note(f"Line {line_number}: unrecognized syslog format")
-        except (OSError, EOFError) as exc:
-            result.note(f"Cannot read {file_path}: {exc}")
 
     def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
         line = line.rstrip("\n\r")
@@ -117,7 +106,7 @@ class SyslogParser(BaseParser):
                 source=data["appname"] if data["appname"] != "-" else None,
                 event_id=data["msgid"] if data["msgid"] != "-" else None,
                 message=message if message else None,
-                **_message_fields(message),
+                **message_fields(message),
                 raw_event=data,
                 source_file=str(file_path),
                 parser_name=self.name,
@@ -129,8 +118,12 @@ class SyslogParser(BaseParser):
         m = _RFC3164_RE.match(line)
         if m:
             data = m.groupdict()
-            ts_raw = f"{data['month']} {data['day']} {data['time']}"
-            parsed_ts = parse_timestamp(ts_raw)
+            if data["iso"]:
+                parsed_ts = parse_timestamp(data["iso"])
+            elif data["year"]:
+                parsed_ts = _with_year(data)
+            else:
+                parsed_ts = parse_timestamp(f"{data['month']} {data['day']} {data['time']}")
             source_specific = {
                 "priority": data["pri"],
                 "tag": data["tag"],
@@ -142,7 +135,7 @@ class SyslogParser(BaseParser):
                 hostname=data["hostname"] if data["hostname"] != "-" else None,
                 source=data["tag"],
                 message=data["message"] if data["message"] else None,
-                **_message_fields(data["message"]),
+                **message_fields(data["message"]),
                 raw_event=data,
                 source_file=str(file_path),
                 parser_name=self.name,

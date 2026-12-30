@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from sentinel.modules.detection.process_rules import SERVERS, process_started
 from sentinel.modules.detection.windows_common import ODD_FOLDER, Match, name_of, number
+from sentinel.modules.detection.windows_table import match_table
 
 if TYPE_CHECKING:
     from sentinel.modules.detection.log_rules import LogEvent
@@ -50,8 +51,8 @@ def _process_opened(e: LogEvent) -> Optional[Match]:
                      "lsass.exe keeps the passwords and keys of everyone who is logged in.", _LSASS, observed)
     # create thread + write memory, requested by code that belongs to no file
     if injected and access & 0x22 == 0x22 and name_of(source) != name_of(target) and not _trusted(source):
-        return Match("SEN-L017", "high", f"{name_of(source)} can change {name_of(target)}",
-                     "Code that belongs to no file opened another program with the right to change it.", None, observed)
+        return Match("SEN-L017", "medium", f"{name_of(source)} can change {name_of(target)}",
+                     "Code that belongs to no file opened another program with the right to change it. Some installers do this too.", None, observed)
     return None
 
 
@@ -272,6 +273,15 @@ def _wmi_subscription(e: LogEvent) -> Optional[Match]:
 # Security log
 # --------------------------------------------------------------------------- #
 _REPLICATION = re.compile(r"1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c", _I)
+
+
+def _registry_edited(e: LogEvent) -> Optional[Match]:
+    """Judge a change in the Security log like one that Sysmon saw."""
+    f = e.fields
+    f.setdefault("TargetObject", f"{f.get('ObjectName') or ''}\\{f.get('ObjectValueName') or ''}")
+    f.setdefault("Details", f.get("NewValue"))
+    f.setdefault("Image", f.get("ProcessName"))
+    return _registry_set(e)
 
 
 def _directory_access(e: LogEvent) -> Optional[Match]:
@@ -545,6 +555,7 @@ _CHECKS: dict[str, tuple[tuple[str, Callable[[Any], Optional[Match]]], ...]] = {
     "25": (("sysmon", _tampering),),
     "5861": (("wmi-activity", _wmi_subscription),),
     "4688": (("security", process_started),),
+    "4657": (("security", _registry_edited),),
     "4662": (("security", _directory_access),),
     "5136": (("security", _directory_change),),
     "4741": (("security", _account_change),),
@@ -580,9 +591,9 @@ _CHECKS: dict[str, tuple[tuple[str, Callable[[Any], Optional[Match]]], ...]] = {
 def match_windows(event: LogEvent) -> Optional[Match]:
     """Return what a Windows event shows, or None."""
     for log_name, check in _CHECKS.get(event.event_id, ()):
-        if log_name in event.source.lower():
-            return check(event)
-    return None
+        if log_name in event.source.lower() and (match := check(event)):
+            return match
+    return match_table(event)
 
 
 # Groups whose members control a computer or the domain, by the end of their SID

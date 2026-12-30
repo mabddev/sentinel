@@ -47,7 +47,7 @@ class ThreatIntelPanel(QWidget):
     """Online lookups, threat lists, and matches with stored evidence."""
 
     data_changed = Signal()
-    rules_downloaded = Signal()  # the core Sigma rules arrived
+    rules_downloaded = Signal()  # the community rules arrived
 
     def __init__(
         self, db_path: Path, job_manager: Optional[JobManager] = None, parent=None, *, detection: Optional[DetectionService] = None
@@ -296,7 +296,7 @@ class ThreatIntelPanel(QWidget):
                     detection.rules_changed()
                     self.rules_downloaded.emit()
                 except WebError as exc:
-                    log.warning("The Sigma rules were not downloaded: %s", exc)  # tried again later
+                    log.warning("The community rules were not downloaded: %s", exc)  # tried again later
             return statuses, len(detection.scan_known_addresses()) if detection else 0
 
         self._update_job_id = self._job_manager.submit(_work)

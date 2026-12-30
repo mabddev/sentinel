@@ -158,5 +158,7 @@ class NoticeBanner(QFrame):
         self.setProperty("kind", kind)
         self.prefix_label.setText(f"[{self._PREFIX.get(kind, 'INFO')}]")
         self.text_label.setText(text)
+        if self.parent() is not None:
+            self.show()  # a page may have hidden it
         self.style().unpolish(self)
         self.style().polish(self)

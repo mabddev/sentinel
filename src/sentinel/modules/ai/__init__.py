@@ -14,7 +14,7 @@ Per project specification section 13:
   externally; offer redaction and local-only modes
 
 Providers: OpenAI and compatible services, Google Gemini, Anthropic Claude,
-Groq, Mistral, DeepSeek, OpenRouter, and local Ollama or LM Studio.
+local models through Ollama, and any OpenAI-compatible service the user adds.
 """
 
 from sentinel.modules.ai.providers import AIProvider, AIProviderConfig, AIResponse

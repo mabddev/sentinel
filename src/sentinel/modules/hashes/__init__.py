@@ -1,4 +1,4 @@
-"""Recognizes hash formats.  Hashcat and John the Ripper run from the Tool Center."""
+"""Recognizes hash formats."""
 
 from sentinel.modules.hashes.identification import HashIdentification, identify_hash, identify_hashes
 

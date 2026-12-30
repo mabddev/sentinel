@@ -8,12 +8,13 @@ columns are preserved in ``source_specific``.
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 from sentinel.core.parser_registry import BaseParser, ParseResult
 from sentinel.models.event import NormalizedEvent
-from sentinel.modules.logs.parsers import parse_timestamp
+from sentinel.modules.logs.parsers import extract_ips, find_timestamp, open_log, parse_timestamp
 
 
 # Mapping from common CSV header names to normalized event fields.
@@ -44,6 +45,25 @@ _FIELD_MAP = {
 }
 
 
+def _dialect(sample: str):
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=",\t|;")
+    except csv.Error:
+        return csv.excel
+
+
+def _looks_like_table(text: str) -> bool:
+    """Tell a table with column names from a log that happens to contain commas."""
+    lines = text.splitlines()[:6]
+    if len(lines) > 2:
+        lines.pop()  # may be cut off
+    if len(lines) < 2 or find_timestamp(lines[0]) or extract_ips(lines[0]):
+        return False
+    rows = list(csv.reader(lines, delimiter="\t" if "\t" in lines[0] else ","))
+    names = [name.strip() for name in rows[0]]
+    return len(names) > 1 and all(re.fullmatch(r"[A-Za-z_@][\w @./-]*", n) for n in names) and all(len(r) == len(names) for r in rows)
+
+
 class CsvParser(BaseParser):
     name = "csv"
     version = "1.0"
@@ -53,25 +73,13 @@ class CsvParser(BaseParser):
         ext = file_path.suffix.lower()
         if ext in self.supported_extensions:
             return 0.7
-        # Heuristic: peek looks like comma/tab separated text with a header.
-        try:
-            text = peek.decode("utf-8", errors="replace")
-        except Exception:
-            return 0.0
-        first_line = text.splitlines()[0] if text.splitlines() else ""
-        if "," in first_line or "\t" in first_line:
-            return 0.4
-        return 0.0
+        return 0.4 if _looks_like_table(peek.decode("utf-8", errors="replace")) else 0.0
 
     def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
         try:
-            with file_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
-                sample = f.read(8192)
+            with open_log(file_path, newline="") as f:
+                dialect = _dialect(f.read(8192))
                 f.seek(0)
-                try:
-                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t|;")
-                except csv.Error:
-                    dialect = csv.excel
                 # NUL characters make the csv module stop with an error.
                 reader = csv.DictReader((line.replace("\0", "") for line in f), dialect=dialect)
                 for i, row in enumerate(reader, start=1):
@@ -80,6 +88,15 @@ class CsvParser(BaseParser):
                     yield self._row_to_event(row, file_path, line_number=i + 1)
         except (OSError, csv.Error) as exc:
             result.note(f"Cannot read {file_path}: {exc}")
+
+    def parse_line(self, line: str, file_path: Path, line_number: int) -> Optional[NormalizedEvent]:
+        """Read one new row, with the column names from the start of the file."""
+        with open_log(file_path, newline="") as f:
+            dialect = _dialect(f.read(8192))
+            f.seek(0)
+            names = next(csv.reader(f, dialect=dialect), [])
+        values = next(csv.reader([line.replace("\0", "")], dialect=dialect), [])
+        return self._row_to_event(dict(zip(names, values)), file_path, line_number=line_number) if values != names else None
 
     def _row_to_event(self, row: dict, file_path: Path, **kwargs) -> NormalizedEvent:
         mapped: dict[str, str] = {}

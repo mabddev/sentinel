@@ -127,6 +127,6 @@ def test_core_sigma_rules_are_downloaded_once(tmp_path, qtbot, monkeypatch):
     window = MainWindow(config)
     qtbot.addWidget(window)
     window._update_lists()
-    qtbot.waitUntil(lambda: config.settings.sigma_downloaded and not window.threat_intel_panel.current_task, timeout=10000)
+    qtbot.waitUntil(lambda: config.settings.community_rules and not window.threat_intel_panel.current_task, timeout=10000)
     assert [r.title for r in window.detection.rules().sigma] == ["Test rule"]
     window.close()

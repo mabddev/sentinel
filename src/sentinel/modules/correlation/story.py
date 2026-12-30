@@ -122,7 +122,7 @@ def build_stories(findings: Iterable[Finding]) -> list[Story]:
     """Return stories of at least two findings, the most serious first."""
     steps = [
         Step(f, when, stage_of(f)) for f in findings
-        if f.status != "dismissed" and f.severity != "info" and (when := _time(f)) is not None
+        if f.status != "dismissed" and f.severity != "info" and f.category != "exposed_service" and (when := _time(f)) is not None
     ]
     steps.sort(key=lambda s: s.time)
     parent = list(range(len(steps)))

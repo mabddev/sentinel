@@ -115,7 +115,6 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
     from sentinel.gui.network_panel import NetworkPanel
     from sentinel.gui.settings import SettingsPanel
     from sentinel.gui.threat_intel_panel import ThreatIntelPanel
-    from sentinel.gui.tool_center_panel import ToolCenterPanel
 
     db_path = tmp_path / "sentinel.db"
     init_database(db_path)
@@ -133,7 +132,6 @@ def test_all_nav_pages_are_real_modules(qapp, tmp_path):
             "network": NetworkPanel,
             "intelligence": ThreatIntelPanel,
             "config": ConfigBuilderPanel,
-            "tools": ToolCenterPanel,
             "ai": AIAssistantPanel,
             "settings": SettingsPanel,
         }

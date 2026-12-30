@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -98,6 +99,38 @@ class BaseParser:
         return result
 
 
+class LineParser(BaseParser):
+    """Base for text logs with one event per line.
+
+    Subclasses implement :meth:`detect` and :meth:`parse_line`.  A line that
+    does not fit is kept as plain text, so nothing in the file is lost.
+    """
+
+    def iter_events(self, file_path: Path, result: ParseResult, cancel=None) -> Iterator[NormalizedEvent]:
+        from sentinel.modules.logs.parsers import open_log
+        from sentinel.modules.logs.parsers.text_parser import TextParser
+
+        plain = TextParser()
+        try:
+            with open_log(file_path) as f:
+                for number, line in enumerate(f, start=1):
+                    if cancel and cancel():
+                        return
+                    event = self.parse_line(line, file_path, number)
+                    if event is None and not line.startswith("#"):
+                        event = plain.parse_line(line, file_path, number)
+                    if event is not None:
+                        yield event
+        except (OSError, EOFError) as exc:
+            result.note(f"Cannot read {file_path}: {exc}")
+
+
+def share_of_lines(peek: bytes, pattern: re.Pattern) -> float:
+    """Return how many of the first lines match ``pattern``, from 0 to 1."""
+    lines = [line for line in peek.decode("utf-8", errors="replace").splitlines() if line.strip()][:20]
+    return sum(bool(pattern.match(line.strip())) for line in lines) / len(lines) if lines else 0.0
+
+
 class ParserRegistry:
     """Registry of log parsers with format detection."""
 
@@ -131,9 +164,8 @@ class ParserRegistry:
             return None
 
         try:
-            with file_path.open("rb") as f:
-                peek = f.read(4096)
-        except OSError as exc:
+            peek = _first_bytes(file_path)
+        except (OSError, EOFError) as exc:
             log.warning("Cannot read %s for detection: %s", file_path, exc)
             return None
 
@@ -165,6 +197,17 @@ class ParserRegistry:
                 diagnostics=[f"No parser available for {file_path}"],
             )
         return parser.parse(file_path, cancel=cancel)
+
+
+def _first_bytes(file_path: Path) -> bytes:
+    """Return the start of a file, unpacked and as UTF-8 where that applies."""
+    from sentinel.modules.logs.parsers import open_bytes
+
+    with open_bytes(file_path) as f:
+        peek = f.read(4096)
+    if peek.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return peek.decode("utf-16", "ignore").encode("utf-8")
+    return peek.removeprefix(b"\xef\xbb\xbf")
 
 
 def sha256_file(file_path: Path) -> str:

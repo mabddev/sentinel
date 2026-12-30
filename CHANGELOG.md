@@ -2,6 +2,39 @@
 
 All notable changes to SENTINEL are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Check this computer** looks for signs of an attack in programs, autostart entries, connections, accounts, protection settings, and the logs of the last 7 days, on Windows and Linux, including web server logs and web shells. Remember a clean state, and later checks report what has changed. `sentinel --check-computer` does the same without a window.
+- **Malware check** for this computer or any folder: known-malware hashes, disguised programs, ransom notes, macros, and scripts that hide what they do. It is not an antivirus and removes nothing.
+- The full rule sets of the Sigma and Hayabusa projects, over 3,000 rules, in place of the 1,000 core Sigma rules. With them, SENTINEL flags 88% of the attack recordings held back for testing, up from 72%.
+- About 40 more checks for Windows logs.
+- Suricata alerts (`eve.json`) and Nmap results (`nmap -oX`) open like any other log. Alerts join the attack story, and risky open services are reported.
+- **More logs, mainly on Linux:** the systemd journal, `auditd`, `wtmp` and `btmp`, IIS, Windows firewall, Zeek, and Docker logs; `.xz` and `.bz2` files; and the ISO dates of new Ubuntu and Debian versions. Live Monitor lists the logs of your computer and follows them.
+- **What to do next** for every finding, with Windows and Linux commands to copy. SENTINEL never runs them.
+- **Search everything** (Ctrl+K), and filters such as `user:root -cron after:2026-01-15` that you can save.
+- **Verify evidence** checks that no file changed since it was opened. An activity record shows what was opened, reviewed, and exported, and whether an entry was altered.
+- Two rules for unusual behaviour: a login from a new network or at an unusual hour, and a program that never ran before in a folder anyone can write to.
+- **Logins** tab: who logged in from where, and how often it failed.
+- Notes on findings, Base64 text shown in clear, events around a finding, and a layer for the ATT&CK Navigator.
+- Your own AI providers, by address and key.
+- Steps for a first investigation, keyboard shortcuts (F1), and error messages that say what to do. Window size, page, filters, and column widths are remembered.
+- [How well SENTINEL detects](docs/DETECTION.md), compared with Hayabusa and Chainsaw, and what it misses.
+
+### Changed
+- Detections and Log Analyzer show more of the list and fewer buttons.
+- Checking an event against the rules is about four times faster with the same rules, so the larger rule set does not slow scans down.
+- A program that could change another one, but did not, is now a medium finding. Installers do this too.
+- The list of AI providers is shorter: OpenAI, Google Gemini, Anthropic Claude, and Ollama. Providers you had set up are kept.
+
+### Fixed
+- `access_log` and `error_log` were read as tables.
+- Findings with a note are kept when evidence is scanned again.
+
+### Removed
+- **Tool Center.** Other tools are easier to run in their own terminal; open the results they save instead.
+- The list of plugins, which never ran any.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

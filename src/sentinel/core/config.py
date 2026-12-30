@@ -35,11 +35,10 @@ class AppSettings:
     database_path: str = ""
     auto_detect: bool = True  # scan evidence as soon as it is imported
     auto_update_lists: bool = True  # download Tor and threat lists by itself
-    sigma_downloaded: bool = False  # the core Sigma rules are fetched once
+    community_rules: bool = False  # the rules of Sigma and Hayabusa are fetched once
+    look_up_hashes: bool = True  # ask Team Cymru about unknown programs when this computer is checked
     detection_sensitivity: str = "normal"  # low | normal | high
-    tool_options: dict[str, dict] = field(default_factory=dict)  # per tool: path, timeout, extra_args, favorite
-    tool_presets: dict[str, dict] = field(default_factory=dict)  # per tool: preset name -> form values
-    custom_tools: list[dict] = field(default_factory=list)
+    ui_state: dict[str, Any] = field(default_factory=dict)  # window, filters, and column widths
     ai_provider: str = ""
     ai_options: dict[str, dict] = field(default_factory=dict)  # per provider: base_url, model, api_key_env
 

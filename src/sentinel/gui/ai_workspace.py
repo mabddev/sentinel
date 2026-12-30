@@ -1,13 +1,11 @@
 """What the AI assistant can see and do in the main window.
 
 Reading is free; anything that brings a new file into SENTINEL asks the user
-first, and tools and lookups are only filled in, never started.
+first, and lookups are only filled in, never started.
 """
 
 from __future__ import annotations
 
-import gzip
-import json
 from collections import Counter
 from itertools import islice
 from pathlib import Path
@@ -27,6 +25,7 @@ from PySide6.QtWidgets import (
 from sentinel.core.database import get_connection
 from sentinel.models.finding import Finding
 from sentinel.modules.correlation.story import build_stories
+from sentinel.modules.logs.parsers import open_bytes
 from sentinel.modules.network.pcap_parser import PcapParser
 
 if TYPE_CHECKING:
@@ -76,8 +75,6 @@ class AIWorkspace:
             lines.append(f"Selected finding: #{finding['id']} {_short(finding['title'])}")
         if w.log_viewer.search.text():
             lines.append(f"Log filter: {_short(w.log_viewer.search.text())}")
-        if w.tool_center_panel.title_label.text():
-            lines.append(f"Selected tool: {w.tool_center_panel.title_label.text()} ({w.tool_center_panel.run_status.text()})")
         with get_connection(w.detection.db_path) as conn:
             logs = conn.execute(
                 "SELECT id, file_path, parser_name, record_count FROM evidence ORDER BY id DESC LIMIT 25"
@@ -101,8 +98,7 @@ class AIWorkspace:
         """Return a description of everything running in the background."""
         w = self._window
         panels = (
-            w.log_viewer, w.network_panel, w.detections_panel, w.monitor_panel,
-            w.tool_center_panel, w.threat_intel_panel,
+            w.log_viewer, w.network_panel, w.detections_panel, w.monitor_panel, w.threat_intel_panel,
         )
         return [p.current_task for p in panels if p.current_task]
 
@@ -201,8 +197,7 @@ class AIWorkspace:
             raise ActionError("That is a capture; use read_capture.")
         path = self._imported_path("evidence", args)
         start = max(1, _integer(args.get("start_line") or 1, "start_line"))
-        opener = gzip.open if path.suffix.lower() == ".gz" else open
-        with opener(path, "rb") as f:
+        with open_bytes(path) as f:
             if b"\0" in f.read(1024):
                 raise ActionError("That file is binary; use search_events.")
             f.seek(0)
@@ -280,13 +275,6 @@ class AIWorkspace:
         viewer.tabs.setCurrentIndex(0)
         self._window.show_page("logs")
         return viewer.status.text()
-
-    def _open_tool(self, args: dict) -> str:
-        panel = self._window.tool_center_panel
-        if not panel.prepare_tool(str(args.get("tool") or ""), args.get("values")):
-            raise ActionError(f"Unknown tool. Tools: {', '.join(panel.tool_ids())}.")
-        self._window.show_page("tools")
-        return f"The form is filled in; the user must press Run. Command: {panel.cmd_preview.text()}\nFields: {', '.join(panel.field_keys())}"
 
     def _look_up(self, args: dict) -> str:
         self._window.open_lookup(_short(args.get("indicator"), 2000))

@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QStackedWidget,
     QStatusBar,
     QSystemTrayIcon,
@@ -42,12 +44,13 @@ from sentinel.gui.investigations_panel import InvestigationsPanel
 from sentinel.gui.logs.log_viewer import LogViewer
 from sentinel.gui.monitor_panel import MonitorPanel
 from sentinel.gui.network_panel import NetworkPanel
+from sentinel.gui.search_widgets import SearchPage
 from sentinel.gui.settings import SettingsPanel
 from sentinel.gui.theme import apply_theme
 from sentinel.gui.threat_intel_panel import ThreatIntelPanel
-from sentinel.gui.tool_center_panel import ToolCenterPanel
-from sentinel.modules.adapters.registry import configure_custom_paths, scan_tools, set_cached_registry
+from sentinel.gui.ui_state import UiState, pack, unpack
 from sentinel.modules.detection import DetectionService
+from sentinel.modules.host.check import CheckResult, check_computer, remember_clean, scan_folder
 from sentinel.modules.network.pcap_parser import PcapParser
 
 log = get_logger(__name__)
@@ -62,7 +65,6 @@ NAV_ITEMS = [
     ("Network Forensics", "network"),
     ("Threat Intelligence", "intelligence"),
     ("Configuration Builder", "config"),
-    ("Tool Center", "tools"),
     ("AI Assistant", "ai"),
     ("Settings", "settings"),
 ]
@@ -121,6 +123,8 @@ class Sidebar(QFrame):
         for i in range(self.list.count()):
             item = self.list.item(i)
             if item.data(Qt.UserRole) == key:
+                if self.list.currentRow() == i:
+                    self.list.currentRowChanged.emit(i)  # come back from the search results
                 self.list.setCurrentRow(i)
                 return
 
@@ -133,6 +137,8 @@ class MainWindow(QMainWindow):
         self._config = config
         self._tray: Optional[QSystemTrayIcon] = None
         self._last_alert = ""
+        self._check_job: Optional[str] = None
+        self._last_check: Optional[CheckResult] = None
         self._to_open: list[Path] = []
         self._opened_many = False
         self.job_manager = job_manager or JobManager(
@@ -159,31 +165,41 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar()
         root.addWidget(self.sidebar)
 
+        content = QVBoxLayout()
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        root.addLayout(content, stretch=1)
+        self.find_box = QLineEdit()
+        self.find_box.setPlaceholderText("Search everything: an address, a user, a file, a domain (Ctrl+K)")
+        self.find_box.setClearButtonEnabled(True)
+        self.find_box.setFocusPolicy(Qt.ClickFocus)  # so it does not take the first key press
+        self.find_box.textChanged.connect(self._find)
+        find_row = QHBoxLayout()
+        find_row.setContentsMargins(20, 10, 20, 0)
+        find_row.addWidget(self.find_box)
+        content.addLayout(find_row)
         self.stack = QStackedWidget()
-        root.addWidget(self.stack, stretch=1)
+        content.addWidget(self.stack, stretch=1)
 
         db_path = self._effective_db_path()
+        self._ui = self._config.settings.ui_state if self._config else {}
         self._pages: dict[str, QWidget] = {}
         self.last_page = "dashboard"  # what the user looked at before the assistant
 
         settings = self._config.settings if self._config else AppSettings()
-        configure_custom_paths(settings.tool_options)
-        if settings.custom_tools or any(o.get("path") for o in settings.tool_options.values()):
-            set_cached_registry(scan_tools(settings.custom_tools))
         self.detection = DetectionService(
             db_path, sensitivity=settings.detection_sensitivity, automatic=settings.auto_detect
         )
 
         # Real implemented panels for every navigation item
-        self.dashboard = Dashboard(db_path)
+        self.dashboard = Dashboard(db_path, ui=self._ui)
         self.detections_panel = DetectionsPanel(self.detection, job_manager=self.job_manager)
-        self.investigations_panel = InvestigationsPanel(db_path)
+        self.investigations_panel = InvestigationsPanel(db_path, job_manager=self.job_manager)
         self.log_viewer = LogViewer(db_path, job_manager=self.job_manager, detection=self.detection)
         self.network_panel = NetworkPanel(db_path, job_manager=self.job_manager, detection=self.detection)
         self.threat_intel_panel = ThreatIntelPanel(db_path, job_manager=self.job_manager, detection=self.detection)
         self.monitor_panel = MonitorPanel(self.detection, job_manager=self.job_manager)
         self.config_builder_panel = ConfigBuilderPanel()
-        self.tool_center_panel = ToolCenterPanel(job_manager=self.job_manager, config=self._config, db_path=db_path)
         self.ai_panel = AIAssistantPanel(
             job_manager=self.job_manager, config=self._config, workspace=AIWorkspace(self)
         )
@@ -197,26 +213,49 @@ class MainWindow(QMainWindow):
         self._add_page("network", self.network_panel)
         self._add_page("intelligence", self.threat_intel_panel)
         self._add_page("config", self.config_builder_panel)
-        self._add_page("tools", self.tool_center_panel)
         self._add_page("ai", self.ai_panel)
         self._add_page("settings", self.settings_panel)
+
+        self.search_page = SearchPage(db_path, self.job_manager)
+        self.search_page.chosen.connect(self._open_result)
+        self.stack.addWidget(self.search_page)
+        self.find_box.returnPressed.connect(lambda: self.search_page.open_row(max(0, self.search_page.table.currentRow())))
+        for searches in (self.detections_panel.saved_searches, self.log_viewer.saved_searches):
+            searches.use_store(self._ui)
 
         # Wire cross-panel updates (on-demand, zero polling)
         self.dashboard.navigate_requested.connect(self.sidebar.set_current_key)
         self.dashboard.open_requested.connect(self.choose_files)
         self.dashboard.demo_requested.connect(self._load_demo)
         self.dashboard.watch_requested.connect(self._watch_computer)
+        self.dashboard.check_requested.connect(self.check_computer)
+        self.dashboard.folder_requested.connect(self._choose_folder)
+        self.dashboard.cancel_requested.connect(lambda: self.job_manager.cancel(self._check_job or ""))
+        self.dashboard.clean_requested.connect(self._remember_clean)
+        self.job_manager.job_completed.connect(self._check_done)
+        self.job_manager.job_failed.connect(lambda job, error: self._check_stopped(job, f"The check did not work: {error}"))
+        self.job_manager.job_cancelled.connect(lambda job: self._check_stopped(job, "The check was cancelled."))
         self.dashboard.address_chosen.connect(self.show_address)
         self.dashboard.finding_requested.connect(self.show_finding)
         for panel in (self.log_viewer, self.network_panel):
             panel.finished.connect(self._open_next)
             panel.findings_requested.connect(lambda: self.show_page("detections"))
-        QShortcut(QKeySequence.Open, self, activated=self.choose_files)
+        self.dashboard.guide_requested.connect(self._follow_guide)
+        self.investigations_panel.report_exported.connect(lambda: self.dashboard.guide_done("report"))
+        self.detections_panel.events_requested.connect(self.show_events)
+        for keys, action in (
+            (QKeySequence.Open, self.choose_files), ("Ctrl+K", self._focus_find), (QKeySequence.Find, self._focus_filter),
+            (QKeySequence.Refresh, self.refresh_page), ("F1", self.show_shortcuts),
+        ):
+            QShortcut(QKeySequence(keys), self, activated=action)
+        for number, (_label, key) in enumerate(NAV_ITEMS, 1):
+            QShortcut(QKeySequence(f"Ctrl+{number % 10}"), self, activated=lambda k=key: self.show_page(k))
+        QShortcut(QKeySequence("Esc"), self.search_page, activated=self._leave_search, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Esc"), self.find_box, activated=self._leave_search, context=Qt.WidgetShortcut)
         self.setAcceptDrops(True)
         self.log_viewer.data_changed.connect(self._on_data_changed)
         self.network_panel.data_changed.connect(self._on_data_changed)
         self.threat_intel_panel.data_changed.connect(self._on_data_changed)
-        self.tool_center_panel.data_changed.connect(self._on_data_changed)
         self.detections_panel.data_changed.connect(self._on_findings_reviewed)
         self.detections_panel.evidence_changed.connect(self._on_evidence_changed)
         self.detections_panel.capture_requested.connect(self.network_panel.parse_capture)
@@ -237,7 +276,13 @@ class MainWindow(QMainWindow):
 
         # Wire navigation
         self.sidebar.list.currentRowChanged.connect(self._on_nav_changed)
+        self.sidebar.list.itemClicked.connect(lambda item: self._on_nav_changed(self.sidebar.list.row(item)))
         self._on_nav_changed(0)
+        self._state = UiState(self._ui, self._pages)
+        self._state.restore()
+        self.restoreGeometry(unpack(self._ui.get("window")))
+        if self._ui.get("page") in self._pages:
+            self.show_page(self._ui["page"])
 
     def _add_page(self, key: str, widget: QWidget) -> None:
         self._pages[key] = widget
@@ -258,6 +303,8 @@ class MainWindow(QMainWindow):
         self._on_findings_reviewed()
 
     def _on_findings_reviewed(self) -> None:
+        if self.detections_panel.any_reviewed:
+            self.dashboard.guide_done("review")
         self.dashboard.refresh()
         self.investigations_panel.refresh()
 
@@ -279,7 +326,7 @@ class MainWindow(QMainWindow):
     def choose_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Open logs or packet captures", "",
-            "Logs and captures (*.log *.txt *.json *.jsonl *.csv *.evtx *.xml *.gz *.pcap *.pcapng *.cap);;All files (*)",
+            "All files (*);;Logs and captures (*.log *.txt *.json *.jsonl *.csv *.evtx *.xml *.gz *.xz *.bz2 *.journal *.pcap *.pcapng *.cap)",
         )
         self.open_files([Path(p) for p in paths])
 
@@ -313,9 +360,147 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event) -> None:
         self.open_files([Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()])
 
+    # ------------------------------------------------------------------ #
+    # Search, shortcuts, and what is remembered
+    # ------------------------------------------------------------------ #
+    def _find(self, text: str) -> None:
+        if text.strip():
+            self.stack.setCurrentWidget(self.search_page)
+            self.search_page.search(text)
+        elif self.stack.currentWidget() is self.search_page:
+            self._leave_search()
+
+    def _leave_search(self) -> None:
+        self.show_page(self.sidebar.current_key())
+
+    def _open_result(self, result: dict) -> None:
+        kind, target = result["kind"], result["target"]
+        self._leave_search()
+        if kind == "Finding":
+            self.show_finding(target)
+        elif kind == "Event":
+            self.show_events(target)
+        elif kind == "Log file":
+            self.show_page("logs")
+            self.log_viewer.show_file(target)
+        elif kind == "Capture":
+            self.show_page("network")
+            self.network_panel.tabs.setCurrentWidget(self.network_panel.saved_table)
+        else:
+            self.show_page("network")
+            self.network_panel.show_saved(result["capture"], target, names=kind == "DNS name")
+
+    def show_events(self, text: str) -> None:
+        """Show the log events that match a search."""
+        self.show_page("logs")
+        self.log_viewer.show_events(text)
+
+    def _focus_find(self) -> None:
+        self.find_box.setFocus()
+        self.find_box.selectAll()
+
+    def _focus_filter(self) -> None:
+        page = self.stack.currentWidget()
+        box = getattr(page, "search", None)
+        if isinstance(box, QLineEdit):
+            page.tabs.setCurrentIndex(0)
+            box.setFocus()
+            box.selectAll()
+        else:
+            self._focus_find()
+
+    def refresh_page(self) -> None:
+        refresh = getattr(self.stack.currentWidget(), "refresh", None)
+        if callable(refresh):
+            refresh()
+
+    def show_shortcuts(self) -> None:
+        pages = "".join(f"<tr><td>Ctrl+{n % 10}</td><td>{label}</td></tr>" for n, (label, _key) in enumerate(NAV_ITEMS, 1))
+        QMessageBox.information(self, "Keyboard shortcuts", (
+            "<table cellpadding=3><tr><td>Ctrl+K</td><td>Search everything</td></tr><tr><td>Ctrl+F</td><td>Filter this page</td></tr>"
+            "<tr><td>Ctrl+O</td><td>Open files</td></tr><tr><td>F5</td><td>Refresh this page</td></tr><tr><td>Esc</td><td>Leave the search</td></tr>"
+            f"{pages}</table>"
+        ))
+
+    def _follow_guide(self, step: str) -> None:
+        self.show_page("detections" if step == "review" else "investigations")
+        if step == "report":
+            self.investigations_panel.export_btn.showMenu()
+
+    def closeEvent(self, event) -> None:
+        if self._config:
+            self._state.save()
+            self._ui["window"], self._ui["page"] = pack(self.saveGeometry()), self.last_page
+            try:
+                self._config.save()
+            except OSError:
+                log.warning("Could not remember the window state")
+        super().closeEvent(event)
+
     def _load_demo(self) -> None:
         self.show_page("detections")
         self.detections_panel.load_demo()
+
+    # ------------------------------------------------------------------ #
+    # Check of this computer
+    # ------------------------------------------------------------------ #
+    @property
+    def _checks(self) -> Path:
+        return self.detection.db_path.parent / "checks"
+
+    @property
+    def _look_up(self) -> bool:
+        return self._config is None or self._config.settings.look_up_hashes
+
+    def _start_check(self, work, notice: str) -> None:
+        if self._check_job is None:
+            self.show_page("dashboard")
+            self.dashboard.show_check(notice, busy=True)
+            self._check_job = self.job_manager.submit(work)
+
+    def check_computer(self) -> None:
+        """Look for signs of an attack on this computer, in the background."""
+        self._start_check(lambda cancel=None: check_computer(self.detection, self._checks, online=self._look_up, cancel=cancel),
+                          "Checking programs, settings, downloads, and logs. You can keep working…")
+
+    def _choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Check a folder for malware")
+        if folder:
+            self.check_folder(Path(folder))
+
+    def check_folder(self, folder: Path) -> None:
+        """Check the files of one folder for malware, in the background."""
+        self._start_check(lambda cancel=None: scan_folder(self.detection, self._checks, folder, online=self._look_up, cancel=cancel), f"Checking the files in {folder}…")
+
+    def _check_done(self, job: str, result: object) -> None:
+        if job != self._check_job or not isinstance(result, CheckResult):
+            return
+        self._check_job = None
+        whole = bool(result.files) or not (result.snapshot and result.snapshot.name == "malware scan.json") and result.snapshot is not None
+        if whole:
+            self._last_check = result
+            text = result.summary() + (" Compared with the clean state you remembered." if result.compared else "")
+        else:
+            text = f"{len(result.findings)} suspicious file(s) among {result.items:,} checked." if result.findings else f"No malware found in {result.items:,} file(s)."
+        self.dashboard.show_check("\n".join([text, *result.notes]), found=bool(result.findings), can_remember=whole)
+        self._on_evidence_changed()
+        self.detections_panel.refresh()
+
+    def _check_stopped(self, job: str, text: str) -> None:
+        if job == self._check_job:
+            self._check_job = None
+            self.dashboard.show_check(text)
+
+    def _remember_clean(self) -> None:
+        check = self._last_check
+        if check is None or check.snapshot is None or not check.snapshot.is_file():
+            return
+        question = "Later checks will report everything that has changed since this one. Do you trust this computer as it is now?"
+        if check.serious:
+            question = f"This check has {check.serious} serious finding(s). Review them first, or an attack may count as normal.\n\n{question}"
+        if QMessageBox.question(self, "Remember as clean", question) == QMessageBox.Yes:
+            remember_clean(self._checks, check.snapshot)
+            self.dashboard.show_check("Remembered. The next check reports what has changed since this one.", found=bool(check.findings))
 
     def _watch_computer(self) -> None:
         self.show_page("monitor")
@@ -341,11 +526,11 @@ class MainWindow(QMainWindow):
 
     def _update_lists(self) -> None:
         if self._config and self._config.settings.auto_update_lists:
-            self.threat_intel_panel.update_lists(only_old=True, with_rules=not self._config.settings.sigma_downloaded)
+            self.threat_intel_panel.update_lists(only_old=True, with_rules=not self._config.settings.community_rules)
 
     def _on_rules_downloaded(self) -> None:
         if self._config:
-            self._config.settings.sigma_downloaded = True  # removed rules must not come back by themselves
+            self._config.settings.community_rules = True  # removed rules must not come back by themselves
             self._config.save()
         self.detections_panel.refresh_rules()
 
@@ -382,12 +567,12 @@ class MainWindow(QMainWindow):
         self.detection.automatic = self._config.settings.auto_detect
         self.detections_panel.refresh_rules()
         self.detections_panel.refresh()
-        self.tool_center_panel.set_db_path(db_path)
         self.dashboard.set_db_path(db_path)
         self.log_viewer.set_db_path(db_path)
         self.network_panel.set_db_path(db_path)
         self.threat_intel_panel.set_db_path(db_path)
         self.investigations_panel.set_db_path(db_path)
+        self.search_page.set_db_path(db_path)
         self.status_label.setText(f"Settings applied · DB: {db_path.name}")
 
     def _on_nav_changed(self, row: int) -> None:
@@ -397,8 +582,11 @@ class MainWindow(QMainWindow):
         key = item.data(Qt.UserRole)
         if key != "ai":
             self.last_page = key
+        if key == "investigations" and self.investigations_panel.has_story:
+            self.dashboard.guide_done("story")
         widget = self._pages.get(key)
         if widget is not None:
             self.stack.setCurrentWidget(widget)
+            self.find_box.clear()
         self.status_label.setText(f"{item.text()} · DB: {self._effective_db_path().name}")
         log.debug("Navigated to %s", key)

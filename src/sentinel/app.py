@@ -30,7 +30,45 @@ def _build_parser() -> argparse.ArgumentParser:
         version=f"SENTINEL {__version__}",
     )
     parser.add_argument("--check", action="store_true", help="test that this installation works, without showing or saving anything")
+    parser.add_argument("--check-computer", action="store_true", help="look for signs of an attack on this computer, without a window; use sudo to include all logs")
+    parser.add_argument("--report", metavar="FILE.html", default="", help="with --check-computer: also write a report")
+    parser.add_argument("--no-lookups", action="store_true", help="with --check-computer: do not ask Team Cymru about the hashes of unknown programs")
+    parser.add_argument("--remember-clean", action="store_true", help="with --check-computer: report changes since now from the next check on")
     return parser
+
+
+def _check_computer(report: str, clean: bool, online: bool) -> int:
+    """Check this computer without a window, for servers.  Returns 1 if something serious was found."""
+    from sentinel.core.database import default_db_path, get_connection, init_database
+    from sentinel.modules.detection import DetectionService
+    from sentinel.modules.host.check import check_computer, remember_clean
+
+    db_path = default_db_path()
+    init_database(db_path)
+    print("Checking this computer. Nothing is changed.", flush=True)
+    result = check_computer(DetectionService(db_path), db_path.parent / "checks", online=online)
+    order = ("critical", "high", "medium", "low", "info")
+    for finding in sorted(result.findings, key=lambda f: order.index(f["severity"])):
+        if finding["severity"] in order[:3]:
+            print(f"{finding['severity'].upper():9}{finding['title']}  ({Path(finding['source_file']).name})")
+    print(result.summary())
+    for note in result.notes:
+        print(f"Note: {note}")
+    if report:
+        from sentinel.modules import evidence
+        from sentinel.modules.correlation.report_data import load_findings, report_data
+        from sentinel.modules.correlation.reports import ReportExporter
+
+        wanted = {f["finding_id"] for f in result.findings}
+        with get_connection(db_path) as conn:
+            findings = [f for f in load_findings(conn) if f.finding_id in wanted]
+            data = report_data(findings, evidence.evidence_files(conn), evidence.activity(conn))
+        target = Path(report)
+        print(f"Report: {ReportExporter(target.resolve().parent).export_html(data, target.stem)}")
+    if clean and result.snapshot:
+        remember_clean(db_path.parent / "checks", result.snapshot)
+        print("Remembered as the clean state. The next check reports what has changed.")
+    return 1 if result.serious else 0
 
 
 def _check() -> int:
@@ -81,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     known, qt_args = _parser.parse_known_args(args_in)
     if known.check:
         return _check()
+    if known.check_computer:
+        return _check_computer(known.report, known.remember_clean, not known.no_lookups)
 
     if sys.platform == "win32":
         # Without its own ID the taskbar shows Python's icon and name.

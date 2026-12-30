@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Optional
 
 from sentinel.models.finding import Finding
 from sentinel.modules.correlation.engine import CorrelationEngine
 from sentinel.modules.correlation.story import Story, build_stories
+from sentinel.modules.detection.response import advice_for
 
 
 def load_findings(conn, limit: int = 1000) -> list[Finding]:
@@ -24,7 +25,7 @@ def load_findings(conn, limit: int = 1000) -> list[Finding]:
                 confidence=r["confidence"] or "low", title=r["title"] or "", explanation=r["explanation"] or "",
                 observed_data=observed, interpretation=r["interpretation"], source_file=r["source_file"],
                 record_reference=r["record_reference"], detection_rule=r["detection_rule"], rule_version=r["rule_version"],
-                timestamp=r["timestamp"], status=r["status"] or "new", source_ip=observed.get("source_ip"),
+                timestamp=r["timestamp"], status=r["status"] or "new", note=r["note"] or "", source_ip=observed.get("source_ip"),
                 username=observed.get("username"), hostname=observed.get("hostname"),
             )
         )
@@ -43,13 +44,15 @@ def story_data(story: Story) -> dict[str, Any]:
     }
 
 
-def report_data(findings: list[Finding]) -> dict[str, Any]:
+def report_data(findings: list[Finding], evidence: Optional[list[dict]] = None, activity: Optional[list[dict]] = None) -> dict[str, Any]:
     """Return everything a report shows."""
     return {
-        "findings": [f.to_dict() for f in findings],
+        "findings": [{**f.to_dict(), "advice": advice_for(f.to_dict())} for f in findings],
         "correlations": [
             {"cluster_id": c.cluster_id, "title": c.title, "rule_id": c.rule_id, "severity": c.severity, "finding_ids": c.finding_ids}
             for c in CorrelationEngine().correlate(findings)
         ],
         "stories": [story_data(s) for s in build_stories(findings)],
+        "evidence": evidence or [],
+        "activity": activity or [],
     }

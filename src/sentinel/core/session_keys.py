@@ -1,8 +1,8 @@
 """API keys for the running session.
 
 A key typed into the app is kept only in this module's memory.  It is never
-written to disk, and it is not placed in ``os.environ``, because external
-tools started by the Tool Center would inherit it.
+written to disk, and it is not placed in ``os.environ``, because other
+programs started by the app would inherit it.
 """
 
 from __future__ import annotations

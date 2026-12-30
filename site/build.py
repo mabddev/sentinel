@@ -30,7 +30,7 @@ PYODIDE_SHA512 = "74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e
 PYODIDE_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json")
 
 # Windows, desktop tools, and AI providers have no place in a browser.
-LEFT_OUT = ("gui", "modules/adapters", "modules/ai", "modules/config_builder", "modules/plugins", "app.py", "__main__.py")
+LEFT_OUT = ("gui", "modules/ai", "modules/config_builder", "app.py", "__main__.py")
 
 
 def download(url: str) -> bytes:

@@ -18,6 +18,7 @@ from sentinel.core.logging import get_logger
 from sentinel.core.parser_registry import ParserRegistry, sha256_file
 from sentinel.models.evidence import EvidenceRecord
 from sentinel.models.event import NormalizedEvent
+from sentinel.modules.evidence import record
 
 log = get_logger(__name__)
 
@@ -105,6 +106,7 @@ class LogImporter:
                     "UPDATE evidence SET record_count = ?, status = ?, diagnostics = ? WHERE id = ?",
                     (evidence.record_count, evidence.status, "\n".join(evidence.diagnostics), evidence.id),
                 )
+                record(conn, "File opened", f"{file_path} (SHA-256 {file_hash}, {evidence.record_count} events)")
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")

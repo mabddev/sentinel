@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Optional
 
 from sentinel.core.logging import get_logger
 
@@ -21,7 +21,7 @@ log = get_logger(__name__)
 
 # The current schema version.  Increment this whenever the schema changes and
 # add a corresponding migration function below.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Migration functions keyed by the version they bring the database *to*.
 MigrationFn = Callable[[sqlite3.Connection], None]
@@ -389,6 +389,24 @@ def _migration_detection_rules(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("UPDATE schema_version SET version = 5 WHERE version = 4")
+
+
+@register_migration(6)
+def _migration_activity_and_notes(conn: sqlite3.Connection) -> None:
+    """Add the activity record, and notes on findings."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            action TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            hash TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("ALTER TABLE findings ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE schema_version SET version = 6 WHERE version = 5")
 
 
 def init_database(db_path: Optional[Path] = None) -> Path:

@@ -19,6 +19,18 @@
 
 SENTINEL is an app for security analysis, complete on your computer or in your browser. Open a log or packet capture and it is scanned for attacks straight away, with each finding tied to its evidence and a MITRE ATT&CK technique. Related findings are joined into one attack story, from the first scan to the last step.
 
+## Check your own computer or server
+
+In the desktop app, choose **Check this computer**. SENTINEL looks at running programs, everything that starts by itself, open connections, accounts, protection settings, recent downloads, website folders, and the logs of the last 7 days, including Apache, nginx, and IIS. Choose **Remember as clean** on a computer you trust, and later checks also report what has changed. Nothing on the computer is changed.
+
+A server without a desktop can be checked from a terminal. On Windows, leave out `sudo` and use a terminal that runs as administrator:
+
+```sh
+sudo "$(command -v sentinel)" --check-computer --report report.html
+```
+
+It also flags files that are probably malware, by comparing their hashes with known-malware lists and by looking for signs such as a program disguised as a document. It is not an antivirus and removes nothing.
+
 ## Try it in a minute
 
 Open the [web app](https://mabddev.github.io/sentinel/app/), or install SENTINEL, and choose **Try the demo**. It creates harmless sample logs and a capture of a staged attack, then shows what it finds. To check your own files, drop them on the window.
@@ -29,15 +41,15 @@ The web app has the detections, attack story, event search, network view, and re
 
 | | |
 |---|---|
-| **Detections** | 39 built-in rules for logs and captures: brute force, web attacks, password theft, code injection, stolen administrator rights, reverse shells, port scans, beaconing, DNS tunnelling, and more. Over 1,000 [Sigma](https://github.com/SigmaHQ/sigma) rules are added on first start. Write your own rules, and ignore what is normal for you. |
+| **Detections** | 46 built-in rules for logs and captures: brute force, web attacks, password theft, code injection, stolen administrator rights, reverse shells, port scans, beaconing, DNS tunnelling, and more. Over 3,000 free rules of the [Sigma](https://github.com/SigmaHQ/sigma) and [Hayabusa](https://github.com/Yamato-Security/hayabusa-rules) projects are added on first start. Each finding says what to do next, with commands for Windows and Linux to check and copy; SENTINEL never runs them. Write your own rules, and ignore what is normal for you. |
 | **Attack story** | Shows one attack step by step on a timeline: who came in, how, and what they did next. |
-| **Live Monitor** | Watches this computer's event logs or any log file, and alerts you when an attack appears. |
-| **Log Analyzer** | Reads Windows event logs (`.evtx` and XML), syslog, web server logs, JSON, CSV, plain text, and `.gz` files, piece by piece so that large files fit. Every file is recorded with its SHA-256. |
+| **Live Monitor** | Watches this computer's logs or any log file, and alerts you when an attack appears. On Linux it follows the systemd journal, syslog, audit, web server, and login records. |
+| **Search** | One box (Ctrl+K) finds an address, user, file, or domain in findings, events, and captures. Filters understand `user:root -cron after:2026-01-15`, and you can save them. |
+| **Log Analyzer** | Reads Windows event logs (`.evtx` and XML), syslog, the systemd journal, `auditd`, `wtmp` and `btmp` login records, Apache, nginx, IIS, Windows firewall, and Zeek logs, JSON, CSV, and plain text, also compressed (`.gz`, `.xz`, `.bz2`), plus Suricata alerts (`eve.json`) and Nmap results (`-oX`), piece by piece so that large files fit. Lists who logged in from where, and shows text hidden in Base64. |
 | **Network Forensics** | Built-in PCAP and PCAPNG reader for conversations, DNS, web requests, and TLS server names. |
-| **AI Assistant** | Reads your findings, logs, captures, and tool results to answer questions, and opens the right page for you. Works with OpenAI, Google Gemini, Anthropic Claude, Groq, Mistral, DeepSeek, OpenRouter, or on your own computer with Ollama and LM Studio. |
+| **AI Assistant** | Reads your findings, logs, and captures to answer questions, and opens the right page for you. Works with OpenAI, Google Gemini, Anthropic Claude, or Ollama on your own computer. You can add any other service with an OpenAI-compatible address. |
 | **Threat Intelligence** | Look up any address, domain, link, or file hash without an account. Paste text to pull out the addresses, domains, and hashes in it, with the likely hash format. Tor relays and five threat lists are downloaded for you and compared with your evidence. VirusTotal works with your own key. |
-| **Tool Center** | Forms for 25 command-line tools such as Nmap, TShark, YARA, Suricata, Volatility, and Hashcat. Save presets, options, and favorites, or add your own tools. |
-| **Investigations** | Groups related findings, builds a timeline, and exports HTML, PDF, or JSON reports. |
+| **Investigations** | Groups related findings, builds a timeline, and exports HTML, PDF, or JSON reports with your notes. **Verify evidence** checks by SHA-256 that no file has changed, and a record that shows tampering lists what was done. |
 | **Configuration Builder** | Creates firewall and SSH configurations, with a preview, backup, and rollback. |
 
 | Attack story | Dashboard |
@@ -46,14 +58,18 @@ The web app has the detections, attack story, event search, network view, and re
 
 ## How well does it detect?
 
-Measured with version 0.4.0 and the default settings, on public recordings:
+SENTINEL was tested on public recordings of real attack techniques that were held back while its rules were written:
 
-| Test | Built-in rules | With Sigma rules |
+| Tool | Attack recordings flagged, of 121 | As high or critical |
 |---|---|---|
-| Attack recordings flagged, of 121 held back while the rules were written | 60% | 72% |
-| High or critical alerts on three clean Windows computers | 10 in 174,196 events | 13 in 112,111 events |
+| **SENTINEL with community rules** (added on first start) | **88%** | **71%** |
+| Hayabusa | 87% | 64% |
+| Chainsaw | 79% | 60% |
+| SENTINEL with only its own rules | 61% | 47% |
 
-The attacks come from [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES): 279 recordings, most of them of a single technique in a few events. The clean logs are the Windows 7, Windows 10, and Windows Server 2022 sets of [evtx-baseline](https://github.com/NextronSystems/evtx-baseline), using up to 25,000 events per file for the built-in rules and 12,000 with Sigma. Most of those alerts were real changes, such as a cleared log. One was a false alarm in a built-in rule, which has since been fixed. The recordings held back are not looked at, but the rate has been checked after each round of work. Expect different numbers on your own logs.
+On three clean Windows computers with 1.16 million events, SENTINEL reported 37 high or critical findings, Hayabusa 75 alerts, and Chainsaw 306. SENTINEL joins repeated events into one finding, which keeps its number low. A finding is a lead to check, not proof.
+
+The recordings are from [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES). They cover Windows only, and most show a single technique in a few events, so expect different numbers on your own logs. [All results, how they were measured, and what SENTINEL misses](docs/DETECTION.md).
 
 ## Install
 
@@ -82,7 +98,7 @@ VirusTotal and cloud AI providers need your own key. Paste it into the app, whic
 | OpenAI or compatible | `SENTINEL_OPENAI_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
 | Anthropic Claude | `ANTHROPIC_API_KEY` |
-| Groq, Mistral, DeepSeek, OpenRouter | `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` |
+| A provider you add | The variable you choose |
 
 ## Privacy and safety
 
@@ -90,10 +106,12 @@ VirusTotal and cloud AI providers need your own key. Paste it into the app, whic
 - SENTINEL downloads public threat lists and rules. You can turn that off in Settings.
 - A lookup sends only the value you look up. VirusTotal and AI questions are sent only after you tick a consent box.
 - The AI sees labels such as `IP-1` in place of addresses and names, unless you turn that off. Passwords and keys it recognizes are always hidden.
-- The AI assistant asks before opening a new file. It can fill in a tool or a lookup, but only you can start it.
+- The AI assistant asks before opening a new file. It can fill in a lookup, but only you can start it.
 - Files are never uploaded to VirusTotal, only their SHA-256.
+- **Check this computer** sends the SHA-1 hashes of unknown programs, never the files or their names, to the [Malware Hash Registry](https://www.team-cymru.com/mhr) of Team Cymru. You can turn that off in Settings, or with `--no-lookups`.
 - API keys are never written to disk.
-- Findings are leads to check, not proof of an attack. Only scan systems you are authorized to test.
+- Commands for the next steps are only shown. Check them before you run one.
+- Findings are leads to check, not proof of an attack.
 
 ## Development
 

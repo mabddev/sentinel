@@ -9,11 +9,13 @@ from pathlib import Path
 
 from sentinel.core.database import get_connection, init_database
 from sentinel.core.parser_registry import sha256_file
+from sentinel.core.query import event_condition
 from sentinel.modules.correlation.report_data import load_findings, report_data, story_data
 from sentinel.modules.correlation.reports import ReportExporter
 from sentinel.modules.correlation.story import build_stories
 from sentinel.modules.detection import DetectionService
 from sentinel.modules.detection.demo import write_demo_evidence
+from sentinel.modules.detection.response import advice_text
 from sentinel.modules.intelligence.text import find_indicators
 from sentinel.modules.logs.importer import LogImporter
 from sentinel.modules.logs.preset import build_default_registry
@@ -131,7 +133,7 @@ class Engine:
                     "explanation": f.explanation, "meaning": f.interpretation, "rule": f.detection_rule,
                     "technique": f.observed_data.get("mitre_technique"), "technique_name": f.observed_data.get("mitre_name"),
                     "time": f.timestamp, "file": Path(f.source_file or "").name, "where": f.record_reference, "status": f.status,
-                    "ip": f.source_ip,
+                    "ip": f.source_ip, "advice": advice_text(f.to_dict()),
                     "observed": {k: v for k, v in f.observed_data.items() if v not in (None, "", [], {}) and not k.startswith("mitre_")},
                 }
                 for f in found
@@ -141,11 +143,8 @@ class Engine:
 
     def events(self, evidence_id: int, text: str, page: int) -> dict:
         """Return one page of a log's events that contain ``text``."""
-        where, args = "evidence_id = ?", [evidence_id]
-        for word in text.split():
-            where += " AND instr(lower(coalesce(message,'') || ' ' || coalesce(source_ip,'') || ' ' || coalesce(username,'') || ' ' ||" \
-                     " coalesce(hostname,'') || ' ' || coalesce(event_id,'') || ' ' || coalesce(source,'')), ?) > 0"
-            args.append(word.lower())
+        condition, values = event_condition(text)
+        where, args = f"evidence_id = ? AND {condition}", [evidence_id, *values]
         with get_connection(self._db) as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()[0]
             rows = conn.execute(

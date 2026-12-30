@@ -188,6 +188,12 @@ class ReportExporter:
                 place = " · ".join(esc(f[k]) for k in ("timestamp", "source_file", "record_reference") if f.get(k))
                 meaning = f"<p><b>What it may mean:</b> {esc(f['interpretation'])}</p>" if f.get("interpretation") else ""
                 facts = f"<pre>{esc(json.dumps(observed, indent=2, default=str))}</pre>" if observed else ""
+                steps = "".join(
+                    f"<li>{esc(a.get('text'))}" + "".join(f"<br><code>{esc(a[k])}</code>" for k in ("windows", "linux") if a.get(k)) + "</li>"
+                    for a in f.get("advice") or []
+                )
+                meaning += f"<p><b>What to do next:</b></p><ol>{steps}</ol>" if steps else ""
+                meaning += f"<p><b>Note:</b> {esc(f['note'])}</p>" if f.get("note") else ""
                 cards.append(
                     f'<div class="finding"><h3>{badge(f.get("severity"))} {esc(f.get("title"))}</h3>'
                     f'<p class="meta">{place}<br>Confidence: {esc(f.get("confidence"))} · Status: {esc(f.get("status"))}</p>'
@@ -210,7 +216,17 @@ class ReportExporter:
                 ["Severity", "Group", "Findings"],
                 [[badge(c.get("severity")), esc(c.get("title")), str(len(c.get("finding_ids") or []))] for c in correlations],
             ))
-        other = {k: v for k, v in data.items() if k not in ("findings", "correlations", "stories")}
+        files = [f for f in data.get("evidence") or [] if isinstance(f, dict)]
+        if files:
+            sections.append("<h2>Evidence</h2>" + table(
+                ["File", "Opened (UTC)", "SHA-256"], [[esc(f.get("file_path")), esc(f.get("opened")), esc(f.get("file_hash"))] for f in files]
+            ))
+        entries = [a for a in data.get("activity") or [] if isinstance(a, dict)]
+        if entries:
+            sections.append("<h2>What was done</h2>" + table(
+                ["Time (UTC)", "Action", "Details"], [[esc(a.get("at")), esc(a.get("action")), esc(a.get("detail"))] for a in entries]
+            ))
+        other = {k: v for k, v in data.items() if k not in ("findings", "correlations", "stories", "evidence", "activity")}
         if other:
             sections.append(f"<h2>Other data</h2><pre>{esc(json.dumps(other, indent=2, default=str))}</pre>")
 

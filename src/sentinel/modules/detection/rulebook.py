@@ -7,11 +7,11 @@ import json
 import tempfile
 import re
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Union
 
 from sentinel.core.database import get_connection
 from sentinel.core.logging import get_logger
@@ -25,8 +25,10 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-# Rules that the Sigma project considers mature and unlikely to raise false alarms
-SIGMA_URL = "https://github.com/SigmaHQ/sigma/releases/latest/download/sigma_core.zip"
+# Community rules, fetched when the user asks for them
+SIGMA_URL = "https://github.com/SigmaHQ/sigma/releases/latest/download/sigma_all_rules.zip"
+HAYABUSA_URL = "https://github.com/Yamato-Security/hayabusa-rules/archive/refs/heads/main.zip"
+_HAYABUSA_OWN = re.compile(r"(?:^|[\\/])hayabusa[\\/](?!temp[\\/])")  # its archive also holds a copy of the Sigma rules
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_FIELDS = {
@@ -160,13 +162,32 @@ class RuleSet:
         return RuleMatcher(self)
 
 
+class _Shelf:
+    """The rules for one kind of event, found by the program or file that they name."""
+
+    def __init__(self, rules: list[SigmaRule]):
+        self._always = [r for r in rules if r.needs is None]
+        self._named: dict[str, dict[str, list[SigmaRule]]] = {}
+        for rule in rules:
+            for name, values in (rule.needs or {}).items():
+                for value in values:
+                    self._named.setdefault(name, {}).setdefault(value, []).append(rule)
+
+    def for_event(self, record: Record) -> Iterable[SigmaRule]:
+        found: dict[str, SigmaRule] = {}
+        for name, rules in self._named.items():
+            for rule in rules.get(record.last_part(name), ()):
+                found[rule.rule_id] = rule
+        return [*self._always, *found.values()]
+
+
 class RuleMatcher:
     """Runs a :class:`RuleSet` over events one at a time."""
 
     def __init__(self, rules: RuleSet):
         self._custom = [(r, r.test()) for r in rules.custom if not rules.is_off(r.rule_id)]
         self._sigma = [r for r in rules.sigma if not rules.is_off(r.rule_id)]
-        self._for_source: dict[tuple, list[SigmaRule]] = {}
+        self._for_source: dict[tuple, _Shelf] = {}
         self._custom_hits: dict[tuple, Any] = {}
         self._sigma_hits: dict[tuple, Any] = {}
 
@@ -185,12 +206,12 @@ class RuleMatcher:
         record = Record(event.fields, event.text, channel=event.source, event_id=event.event_id,
                         platform=event.platform, request=request)
         key = (record.windows, record.channel, record.event_id, record.web, "msg=audit(" in event.text)
-        rules = self._for_source.get(key)
-        if rules is None:
+        shelf = self._for_source.get(key)
+        if shelf is None:
             if len(self._for_source) > 5000:
                 self._for_source.clear()
-            rules = self._for_source[key] = [r for r in self._sigma if r.applies_to(record)]
-        for rule in rules:
+            shelf = self._for_source[key] = _Shelf([r for r in self._sigma if r.applies_to(record)])
+        for rule in shelf.for_event(record):
             if rule.matches(record):
                 group = self._sigma_hits.get((rule.rule_id, event.host))
                 if group is None:
@@ -260,11 +281,13 @@ class RuleBook:
         with get_connection(self.db_path) as conn:
             self._store(conn, rule.rule_id, "custom", rule.name, rule.severity, asdict(rule))
 
-    def import_sigma(self, path: Path, cancel=None) -> ImportResult:
-        """Add the rules from a file, folder, or ZIP archive."""
+    def import_sigma(self, path: Path, cancel=None, only: Optional[re.Pattern] = None) -> ImportResult:
+        """Add the rules from a file, folder, or ZIP archive; ``only`` limits the file names."""
         result = ImportResult()
         accepted: dict[str, tuple] = {}
-        for _name, document in read_rule_files(path):
+        for name, document in read_rule_files(path):
+            if only and not only.search(name):
+                continue
             if cancel and cancel():
                 return ImportResult()
             try:
@@ -273,6 +296,8 @@ class RuleBook:
                 if isinstance(document, dict) and document.get("status") in ("deprecated", "unsupported"):
                     raise SigmaError("the rule is marked as outdated")
                 rule = compile_rule(document)
+                if rule.severity == "info" or "noisy" in rule.title.lower() or rule.title == "Proc Access":
+                    raise SigmaError("the rule describes normal activity")
             except SigmaError as exc:
                 result.refused[str(exc)] += 1
                 continue
@@ -291,12 +316,17 @@ class RuleBook:
         return result
 
     def download_sigma(self, cancel=None) -> ImportResult:
-        """Fetch the core rules of the Sigma project and add them."""
-        data = fetch(SIGMA_URL, timeout=60)
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "sigma_core.zip"
-            path.write_bytes(data)
-            return self.import_sigma(path, cancel=cancel)
+        """Fetch the rules of the Sigma and Hayabusa projects and add them."""
+        total = ImportResult()
+        for url, only in ((SIGMA_URL, None), (HAYABUSA_URL, _HAYABUSA_OWN)):
+            data = fetch(url, timeout=60)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "rules.zip"
+                path.write_bytes(data)
+                result = self.import_sigma(path, cancel=cancel, only=only)
+            total.added += result.added
+            total.refused.update(result.refused)
+        return total
 
     @staticmethod
     def _store(conn, rule_id: str, kind: str, title: str, severity: str, definition: dict) -> None:
@@ -311,7 +341,7 @@ class RuleBook:
             for rule_id in rule_ids:
                 conn.execute("DELETE FROM detection_rules WHERE rule_id = ?", (rule_id,))
                 conn.execute("DELETE FROM detection_exceptions WHERE rule_id = ?", (rule_id,))
-                conn.execute("DELETE FROM findings WHERE detection_rule = ? AND status = 'new'", (rule_id,))
+                conn.execute("DELETE FROM findings WHERE detection_rule = ? AND status = 'new' AND note = ''", (rule_id,))
             conn.execute("COMMIT")
 
     def turn_rule(self, rule_id: str, on: bool) -> None:

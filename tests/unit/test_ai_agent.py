@@ -124,10 +124,6 @@ def test_read_actions(demo):
 
 def test_window_actions_prepare_but_never_run(demo):
     ws = demo.ai_panel._workspace
-    result = ws.act("open_tool", {"tool": "nmap", "values": {"target": "192.0.2.5"}})
-    assert "192.0.2.5" in result
-    tools = demo.tool_center_panel
-    assert not tools.auth_cb.isChecked() and tools._active_job_id is None
     ws.act("look_up", {"indicator": "192.0.2.9"})
     assert demo.threat_intel_panel.vt_indicator_edit.text() == "192.0.2.9"
     assert not demo.threat_intel_panel.vt_consent_cb.isChecked()

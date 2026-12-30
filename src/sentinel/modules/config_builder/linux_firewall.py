@@ -6,8 +6,6 @@ Per project specification section 12.1:
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Optional
 
 from sentinel.modules.config_builder.framework import ConfigGenerator, GeneratedConfig, ValidationResult
 from sentinel.modules.config_builder.validators import validate_port_spec, validate_zone
